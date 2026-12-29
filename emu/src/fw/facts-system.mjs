@@ -1560,7 +1560,7 @@ const DCF_COUNT_GET = [0x86, 0x16, 0xfa, 0xca, 0xff, 0x00, 0xc9, null, 0x1c, 0xf
   0xf8, 0x00, 0x28];
 export function dcfCounts(img) {
   const at = oneAt(img, DCF_COUNT_GET, 'dcfCounts', 'count getters');
-  if (at === null) return undefined;           // no getter of this form (E101, X: bin/port.mjs): the fact is absent
+  if (at === null) throw new Error('dcfCounts: no DCF count getter');
   return u32(img, at + 14);
 }
 // The picture file API's erase calls (fact 'erase', src/lab/camapp.mjs H-OBJDEL; docs/model-survey.md findings 137
@@ -1729,7 +1729,6 @@ export function mountState(img) {
     for (; img[p] === 0xa0 && img[p + 2] === 0xc8; p += 4) kinds.push({ kind: img[p + 1], to: p + 2 + (img[p + 3] << 24 >> 24) });
     if (bytesAt(img, p, MDA_SET_WORD)) found.push({ o, p, kinds });
   }
-  if (found.length === 0) return undefined;     // no setter of this form (E101, X): the fact is absent, its place unported
   if (found.length !== 1) throw new Error(`mountState: ${found.length} mount state setters (${found.map((f) => h8(0x50000000 + f.o)).join(', ')}), want one`);
   const [{ o, p, kinds }] = found;
   if (kinds[0].kind !== 4 || kinds[0].to !== p + 2) {

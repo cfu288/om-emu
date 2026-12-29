@@ -2031,6 +2031,69 @@ export const MODELS = {
     res_len: 11811808, res_sha256: '6d9ceba7ecdb85e245211f3a21ef707087a85c59b30e9c9f45d11ace5f3e771a',
     // the reset head's jump at 0x500000d2: mov 0x7e421115,a0; jmp (a0), the run-time copy at 0x7e421020
     image_base: 0x7E421020,
+    // the map from E143 (another chip generation) gave wrong places for the task ids and others (X: the names that the
+    // firmware prints beside them), so bin/port.mjs gives out only what a rule reads in E101's code; the rest is
+    // unmapped, which A() turns into an address that nothing accepts
+    // as_is: the constants that are no addresses of the firmware (test/test_portgate.mjs REVIEWED)
+    map_unproven: { as_is: [0xaaaa2222, 0xaaaa3333, 0x65646362, 0x69686766, 0x6d6c6b6a, 0x71706f6e, 0x76543210,
+      0x63fe0000, 0xa3fe0000, 0xa3df4000, 0xb69ec000, 0xad300000] },
+    overrides: {
+      '0x60042cec': { to: '0x7e43e948', fact: 'the start of DBG_OUT, by its name (D)' },
+      '0x60042d54': { to: '0x7e43e9dc', fact: 'the start of PLAY_IMAGE, by its name (D)' },
+      '0x60042d56': { to: '0x7e43e9de', fact: 'the start of PLAY_LOAD, by its name (D)' },
+      '0x60042d58': { to: '0x7e43e9e0', fact: 'the start of PLAY_MAIN, by its name (D)' },
+      '0x60042d5a': { to: '0x7e43e9e2', fact: 'the start of PLAY_SOUND, by its name (D)' },
+      '0x60042d6c': { to: '0x7e43e9fa', fact: 'the start of STB_CHARGE, by its name (D)' },
+      '0x60042d92': { to: '0x7e43ea42', fact: 'the start of DISPLAY, by its name (D)' },
+      '0x60042dca': { to: '0x7e43e980', fact: 'the start of AUD_EXE, by its name (D)' },
+      '0x60042dcc': { to: '0x7e43ea54', fact: 'the start of TSK_TOUCH, by its name (D)' },
+      '0x60042dd6': { to: '0x7e43e994', fact: 'the start of EXP_MOVIE, by its name (D)' },
+      '0x60042df0': { to: '0x7e43e9fc', fact: 'the start of STB_EXTERNAL, by its name (D)' },
+      '0x60042df2': { to: '0x7e43e9fe', fact: 'the start of STB_SEQ, by its name (D)' },
+      '0x60042df4': { to: '0x7e43ea04', fact: 'the start of TAKE_EXPOSE, by its name (D)' },
+      '0x60042df6': { to: '0x7e43ea06', fact: 'the start of TAKE_FOCUS, by its name (D)' },
+      '0x60042df8': { to: '0x7e43ea08', fact: 'the start of TAKE_FUNC, by its name (D)' },
+      '0x60042dfa': { to: '0x7e43ea0a', fact: 'the start of FUNC_CP, by its name (D)' },
+      '0x600431ca': { to: '0x7e43ecc2', fact: 'the start of ADJSLF_EQR, by its name (D)' },
+      '0x600431d4': { to: '0x7e43eccc', fact: 'the start of AUD_ON, by its name (D)' },
+      '0x60043202': { to: '0x7e43ed00', fact: 'the creation of FILECLBK_UEXEC, by its name (D)' },
+      '0x60043270': { to: '0x7e43ed8c', fact: 'the creation of STB_CHARGE, by its name (D)' },
+      '0x60043280': { to: '0x7e43ed9e', fact: 'the start of UFAST_LENS, by its name (D)' },
+      '0x600432f4': { to: '0x7e43ee18', fact: 'the creation of C3D, by its name (D)' },
+      '0x600433ac': { to: '0x7e43ee74', fact: 'the start of DBG_MESS1, by its name (D)' },
+      '0x600433c2': { to: '0x7e43eea8', fact: 'the start of C3D_EXE, by its name (D)' },
+      '0x600433c6': { to: '0x7e43ea66', fact: 'the start of C3D_UPDATE, by its name (D)' },
+      '0x60043604': { to: '0x7e43ea22', fact: 'the start of WB_MOV, by its name (D)' },
+      '0x60043606': { to: '0x7e43e9f6', fact: 'the start of SDET, by its name (D)' },
+      '0x600436bc': { to: '0x7e43ea28', fact: 'the start of TSK_DISP_FRAME, by its name (D)' },
+      '0x600432d4': { to: '0x7e43edf8', fact: 'the creation of DISPLAY\'s queue, by its name, and its receive 0x5028dac4 (D)' },
+      '0x501e9157': { to: '0x500e392c', fact: 'the load of WB_MOV\'s id before its start, by its name (D)' },
+      '0x501e96f1': { to: '0x500e337f', fact: 'the load of SDET\'s id before its start, by its name (D)' },
+      '0x5014cb5f': { to: '0x500e99e7', fact: 'its opening and 54 of 70 instructions are E143\'s; other pairs share 15 at most (X)' },
+      '0x50ab61ee': { to: '0x50549f0a', fact: '66 of 70 instructions and six texts are E143\'s, "TraShareTakeStatus.cpp" among them (X)' },
+      '0x510ba2c2': { to: '0x508c65a3', fact: 'GESetEvent, by the text it logs at 0x508c66b6 and its opening (D)' },
+      '0x5005a6cb': { to: null, fact: 'the map pairs 0x5004665c, which has another opening and no call that the rule reads (D)' },
+      '0x60043226': { to: null, fact: 'the map pairs 0x7e43ed24, a queue id; no code of LENS_COMMAND names it (?)' },
+      '0x503eee94': { to: null, fact: 'the map pairs 0x5025f252, a pulse on an event flag with none of the flash save\'s calls (D)' },
+      '0x50127ba2': { to: null, fact: 'the map pairs 0x5010befc, which calls through its object; E143\'s reads two lens states (D)' },
+    },
+    // the rules of src/fw/facts.mjs that do not read this body, a TruePic VI one, the oldest here (src/fw/facts.mjs
+    // unlessUnread: each still throws on it, or the port stops). The lab's stand-ins that need these facts run in a lab
+    // session, which E101 has none of
+    facts_unread: {
+      resLoader: '0x50253efe reads by record kind and loads no font or string slot (D)',
+      aePlan: 'no copy of a plan in the form the rule reads (X, a byte scan)',
+      aeResult: 'no writer of the eleven property objects (X, a byte scan)',
+      releaseCalls: 'cancelRecview has its trace, getSelfTimerCount has none (X)',
+      touchShoot: 'notifyGesture has its trace, getMovableArea has none (X); the E-PM2 has a touch panel',
+      dcfCounts: 'no count getter of this form (X, a byte scan)',
+      pictureEdit: 'the picture API has no call of the share state (X)',
+      mountState: 'no setter of this form (X, a byte scan)',
+      guiCanvas: 'its kind-3 canvas is set up at 0x508ac4ef, in no bank of the form the rule reads (D); gui below',
+      lvBank: 'no construction of a bank 0x0a (X, a byte scan); board.lv_bank below',
+      strobeCharge: 'STB_CHARGE is started and has no init of this form (X)',
+      halfAf: 'no method answers the AF lock mode in the form the rule reads (X)',
+    },
     // the 3.0-inch 460k-dot TFT and the optional VF-2 / VF-3 EVF, as the vendor gives them; only the VSC model reads
     // them, which this body parks (board.vsc). The boot lab's screen is the display controller's 720 x 480
     panels: { tft: [640, 480], evf: [800, 600] },
@@ -2065,7 +2128,9 @@ export const MODELS = {
       core_byte: 0x8050,
       // the image ends at 0x7f1a0fe0 (0x7e421020 + 0xd7ffc0): 512 MiB of DRAM from 0x60000000 covers it
       dram_size: 512 << 20,
-      library: null, preload: [], lv_bank: null,
+      library: null, preload: [],
+      // no live-view bank is read: an empty one inside the bus's own live-view range (src/dev/bus.mjs LV)
+      lv_bank: { base: 0x95F6C000, size: 0, count: 0, area: [0, 0] },
       // no lab session, so no lab scratch region
       scratch: null,
       reset_head: null,

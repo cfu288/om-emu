@@ -370,9 +370,6 @@ export function resLoader(img, resLoad) {
       images.push({ first: u32(img, o + 7), last: u32(img, o + 17), at: o });
     }
   }
-  // none at all: a loader of another form, which this rule does not read (E101's 0x50253efe dispatches per record kind
-  // and loads no font or string slot, D); its limits are the model's to give (src/fw/models.mjs res)
-  if (slots.length === 0) return undefined;
   if (slots.length !== 2 || images.length !== 1 || !(slots[0].at < images[0].at && images[0].at < slots[1].at) || slots[0].call !== slots[1].call) {
     throw new Error(`resLoader: after the index read at ${h8(0x50000000 + at)}: ${slots.length} slot loads (want 2, one call) and ${images.length} image-record selects (want 1, between them)`);
   }

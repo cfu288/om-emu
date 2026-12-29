@@ -35,7 +35,8 @@ const hx = (v) => `0x${(v >>> 0).toString(16).padStart(8, '0')}`;
 const K3 = 'E118 E120 E122', SEVEN = `${K3} E125 E129 E130 E132 E133`, ALL_BUT_FAMILY = `${SEVEN} E134 E137 E139 E140 E142 E144 E145 E148`;
 export const REVIEWED = [
   ['*', [0xaaaa2222, 0xaaaa3333], 'patterns, not addresses: the lab call\'s callee-saved registers (hle.mjs SAVED)'],
-  [ALL_BUT_FAMILY, [0x65646362, 0x69686766, 0x6d6c6b6a, 0x71706f6e], 'register values, not addresses: camfe.mjs\'s second init, imgpipe.mjs MEM_INPUT'],
+  [`${ALL_BUT_FAMILY} E101`, [0x65646362, 0x69686766, 0x6d6c6b6a, 0x71706f6e], 'register values, not addresses: camfe.mjs\'s second init, imgpipe.mjs MEM_INPUT'],
+  ['E101', [0x76543210], 'a register value, not an address: imgpipe.mjs MEM_INPUT'],
   ['*', [0x63fe0000, 0xa3fe0000, 0xa3df4000, 0xb69ec000], 'the A53\'s ISC pool and windows (a53isc.mjs), used as they are, not through A()'],
   ['*', [0xad300000], 'the lab\'s own IMG region (display.mjs IMG_BASE), checked against MM\'s banks where it is used'],
   ['E146 E147', [0xa2021000, 0xa2022000, 0xa2023000, 0xa2090000, 0xa20c0000, 0xa20f0000, 0xa2100000, 0xa2100100, 0xa2100200,
@@ -44,7 +45,7 @@ export const REVIEWED = [
     0xa2318000], 'the lab\'s scratch RAM, which stays in these bodies\' DRAM (board.mjs scratch: null)'],
   ['E146 E147', [0x62a00000, 0x62c00000], 'the lab\'s HLS heap (camapp.mjs HLS_HEAP)'],
   // E143 firmware variables without a place
-  ['*', [0xa3193780], 'the lens record of a body without the fact lens_record.static (camapp.mjs lensStatic)'],
+  [`${ALL_BUT_FAMILY} E146 E147`, [0xa3193780], 'the lens record of a body without the fact lens_record.static (camapp.mjs lensStatic)'],
   [`${K3} E125 E129 E132 E139 E140 E142 E144`, [0xa32ddaf4], 'camapp.mjs TFT_FRAME_STATE\'s base; its byte is written with DISP_FRAME (E143, E146, E147) only'],
   [`${SEVEN} E134 E137`, [0xa3209010], 'camapp.mjs DF_MODE, read'],
   ['E118 E120 E122 E129 E130 E132 E133 E145', [0xa32ede94], 'livewbold.mjs THROUGH, read on its three bodies (OLD_WB: E137, E144, E148) only'],

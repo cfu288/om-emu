@@ -157,6 +157,7 @@ const BOARD_FOUND = {
 // 0x50158289 and limit 0x501582a2).
 const E143_LOADER = { font: [0xA4F63680, 0xC7C00], images: [0xA403D000, 0xA45FD000], string: [0xA502B680, 0x5FC00] };
 const LOADER_FOUND = {
+  E101: null,                                                                 // 0x50253efe: by record kind, no slots (D)
   E143: E143_LOADER, E146: E143_LOADER,
   E147: { font: [0xA505D600, 0xC7C00], images: [0xA403D000, 0xA46DD000], string: [0xA5125600, 0x5FC00] },
   E144: { font: [0xA3FDF540, 0x9FC00], images: [0xA3091000, 0xA3791000], string: [0xA407F540, 0x5FC00] },
@@ -185,6 +186,7 @@ const LOADER_FOUND = {
 // DISPLAY_CHANGE, static task 143 (D); E144 has none, its DISPLAY task logs the changes (D 0x501711a4); nor has E125,
 // whose static tasks hold none of its priority and stack (D)
 const TRAITS_FOUND = {
+  E101: [2, false, false, null],                                              // stubs 0x50011954, 0x50011961 (X)
   E143: [4, true, true, false], E146: [4, true, true, true], E147: [4, true, true, true], E144: [3, false, false, true],
   E139: [3, true, false, false], E134: [3, true, false, false], E137: [3, false, false, false], E142: [3, false, false, false],
   E140: [3, false, false, false], E125: [3, false, false, false], E145: [3, false, false, true], E133: [3, false, false, false],
@@ -281,7 +283,9 @@ const LOOP_FOUND = { E143: 0x501C3035, E144: 0x50170FFF, E145: 0x501EB256 };
 // The DISPLAY task's receive (dispq.receive; src/fw/facts.mjs displayReceive), its call and its return: E143's
 // (src/lab/disptask.mjs, D) and the E118 family's, where no map placed E143's (D: the OlyQeRd call after the entry's
 // start-up); elsewhere the port's places of E143's two are the rule's (X)
-const RECEIVE_FOUND = { E143: [0x501C308B, 0x501C3092], E118: [0x502CF5B8, 0x502CF5BF], E122: [0x502F512F, 0x502F5136], E120: [0x502C2BCB, 0x502C2BD2] };
+const RECEIVE_FOUND = {
+  E101: [0x5028DAD0, 0x5028DAD7],                                             // D: the queue word 0x7e43edf8, OlyQeRd
+  E143: [0x501C308B, 0x501C3092], E118: [0x502CF5B8, 0x502CF5BF], E122: [0x502F512F, 0x502F5136], E120: [0x502C2BCB, 0x502C2BD2] };
 // The API target table's module queues (src/fw/facts.mjs apiTargets, fact api): the table, its count and the five
 // queues the port's queue-id words read as another queue's on the E118 family, each as its name in the object-name
 // table ({char name[24], u16 id} records) gives it (X: E143 and the family; docs/model-survey.md finding 99); E120 has
@@ -543,6 +547,7 @@ const E143_MODULE9_LISTED = [0x50ABE026, 0x50AF63F3, 0x50ABB039, 0x50ABA912, 0x5
 // 0x50cd5a8b), E148's at its loader's 0x50ef8d43 (D) and the others' as a walk of each expanded image from the port's
 // place of the loader found them (X)
 const LANG_FOUND = {
+  E101: 1009,
   E143: 3009, E146: 3009, E147: 3011, E144: 3009, E139: 3009, E134: 3009, E137: 3009, E142: 3009, E140: 3009,
   E145: 3009, E125: 1709, E129: 1709, E130: 1709, E132: 1709, E133: 1709, E118: 1509, E120: 1509, E122: 1509,
   E148: 3011,
@@ -738,6 +743,9 @@ const REACTIVES_FOUND = {
   E130: [0x625DC50E, [[0x6239D740], 1872], [[0x6239D87C], 508]], E133: [0x625A4D3E, [[0x6239CDB0], 1872], [[0x6239CEEC], 508]],
   E129: [null, [[0x62398A9C], 1900], [[0x62398BE4], 508]], E132: [null, [[0x62398E90], 1900], [[0x62398FD8], 508]],
   E145: [null, [[0x61A394DC], 1912], [[0x61A39624], 508]], E118: [0x6182DCD6, [[0x615E4258], 1872], [[0x615E434C], 508]],
+  // (E101 D: the getters 0x507681f4 and 0x5077b620 allocate them, the constructors store the vtables at 0x5076850a and
+  // 0x5077b86d; no lens lock of E143's form)
+  E101: [null, [[0x602B48F4], 1912], [[0x602B49D4], 520]],
   E120: [0x6182E336, [[0x615E5D40], 1872], [[0x615E5E34], 508]], E122: [0x6184E33A, [[0x61606084], 1872], [[0x61606178], 508]],
 };
 // REC_FILE's task natively (rec_file; src/fw/facts.mjs recFile) at the port's place of CPU 0's kcb: E143's as
@@ -963,6 +971,7 @@ const REC_FILE_FOUND = {
 // family four tasks and no such request. dht: the header maker's DHT segment, the same 420 bytes once in each image (X)
 const playTasksAt = (main) => [[main, 'PLAY_MAIN'], [main - 2, 'PLAY_LOAD'], [main - 4, 'PLAY_IMAGE'], [main + 2, 'PLAY_SOUND']];
 const PLAY_FOUND = {
+  E101: { tasks: playTasksAt(0x7E43E9E0), dht: 0x7E74A898 },                  // D: the starts 0x500e3c78..0x500e3cd7
   E143: { dht: 0x60626338, tasks: [[0x60042D58, 'PLAY_MAIN'], [0x60042D56, 'PLAY_LOAD'], [0x60042D54, 'PLAY_IMAGE'], [0x60042D5A, 'PLAY_SOUND'], [0x60042E12, 'PLAY_DECODE'], [0x60042E14, 'PLAY_LOADDRAW']],
     decode: { issue: 0x5048F331, issue_from: [0x518B4476, 0x518B4792], wait: 0x5048F6E4, wait_from: [0x518B4484, 0x518B47A0],
       request: { src: 0, format: 8, width: 12, height: 14, area_width: 16, area_height: 18, work: 28, bytes: 36 }, dest: { addr: 0, format: 8, pitch: 10, width: 12, height: 14, x: 16, y: 18 } } },
@@ -1493,7 +1502,9 @@ const CALLER_FOUND = { E143: 0x60368B88, E122: 0x6160C04C, E118: 0x615E9970, E12
 // (src/lab/irq.mjs HANDLER_TABLE), the others' where their ports placed E143's before the rule (E146 and E147 at E143's
 // own address, kept), each the first of the attach's stores (D: E144 and E148 0x5003408b, E122 0x5004c82e); E118's and
 // E120's, which their ports had kept at E143's address, at their attach's stores (D: E118 0x5004c80f, E120 0x5004c7bf)
-const HANDLERS_FOUND = { E143: 0xA32600C0, E146: 0xA32600C0, E147: 0xA32600C0, E144: 0xA262EAD8, E139: 0xA266EAD8,
+const HANDLERS_FOUND = {
+  E101: undefined,                                                            // no attach of this form (X)
+  E143: 0xA32600C0, E146: 0xA32600C0, E147: 0xA32600C0, E144: 0xA262EAD8, E139: 0xA266EAD8,
   E134: 0xA2853C1C, E137: 0xA25F08B8, E142: 0xA26CA7BC, E140: 0xA26CA7BC, E125: 0xA2701C0C, E145: 0xA216ADD8,
   E133: 0xA2A8770C, E130: 0xA2ADEF0C, E129: 0xA2ACAF0C, E132: 0xA2ACAF0C, E122: 0xA1BF3984, E118: 0xA1BB3994, E120: 0xA1BB3994,
   E148: 0xA267D058 };
@@ -1502,18 +1513,20 @@ const HANDLERS_FOUND = { E143: 0xA32600C0, E146: 0xA32600C0, E147: 0xA32600C0, E
 // them (D: E144 0x50035377, E125 0x5003707f, E130 0x50037fcc, E118 0x500507e5), whose rows hold the rings' addresses
 // and bits 8, 16, 32 (, 64) (D, all 19). MAP_IPI: where the map alone had put the table on the bodies it misplaced
 const IPI_FOUND = {
+  E101: null,                                                                 // no post by descriptors of this form (X)
   E143: 0x60092CD4, E146: 0x600953EC, E147: 0x60090528, E144: 0x6007A728, E148: 0x6007B03C, E139: 0x6007D314, E134: 0x6007FCC4,
   E137: 0x60077700, E142: 0x60075F54, E140: 0x60075F64, E125: 0x6007D28C, E145: 0x6007D0B0, E133: 0x604560EC, E130: 0x60456144,
   E129: 0x6045A63C, E132: 0x6045A614, E118: 0x6009FB6C, E122: 0x600944B0, E120: 0x6009D1F8,
 };
 const MAP_IPI = { E125: 0x6007D2AC, E133: 0x6045610C, E130: 0x60454582, E129: 0x60458A6A, E132: 0x60458A46, E118: 0x6009E555,
   E122: 0x60092EA1, E120: 0x6009BBE1 };
-const ipiFound = (code) => ({ desc: IPI_FOUND[code], regs: IPI_FOUND[code] + (['E143', 'E146', 'E147'].includes(code) ? 0x100 : 0x90) });
+const ipiFound = (code) => (IPI_FOUND[code] === null ? undefined : { desc: IPI_FOUND[code], regs: IPI_FOUND[code] + (['E143', 'E146', 'E147'].includes(code) ? 0x100 : 0x90) });
 // The function the audio level's request posts to CPU 2 (xcpu.level_func; src/fw/facts.mjs levelFunc): E143's as the
 // lab gives it (src/lab/play.mjs XCPU_FUNC), the others' where their maps placed E143's (D: each opens with E143's `add
 // -4,sp; movhu (word),d0`), and the E118 family's, which its maps placed nowhere, at the immediate each post loads (D:
 // E118 0x50b0380f, X: the entry S-CPU2 found in ring [2][0], 0x60b24c1f, E120's 0x60e7f27f)
 const LEVEL_FUNC_FOUND = {
+  E101: null,                                                                 // two kernels (TRAITS_FOUND), no CPU 2 to post to
   E143: 0x50AAA173, E146: 0x50AB4173, E147: 0x50ABE173, E144: 0x50829126, E148: 0x50829126, E139: 0x507E50B9, E134: 0x508098AA,
   E137: 0x50798897, E142: 0x5073F191, E140: 0x5073F191, E125: 0x5077FF46, E145: 0x50698538, E133: 0x506D1102, E130: 0x506E127B,
   E129: 0x5066A380, E132: 0x5066A389, E118: 0x50B03BFF, E122: 0x50AC5548, E120: 0x50E5E25F,
@@ -1777,6 +1790,7 @@ const SHOTS_FOUND = {
 // separate read of each table's rows and of each wup_tsk caller's opening found them (X)
 const rt = (init_task, ta_wu) => ({ init_task, ta_wu });
 const RTOS_FOUND = {
+  E101: rt(0x50029023, 0x500285B9),                                          // the first row of its task table; "OlyTaWu" (D)
   E143: rt(0x5002CCA5, 0x5002C6A7), E146: rt(0x5002CD1F, 0x5002C721), E147: rt(0x5002CCA5, 0x5002C6A7),
   E144: rt(0x5003112E, 0x5003099B), E139: rt(0x5003112E, 0x5003099B), E134: rt(0x50031155, 0x50030903),
   E137: rt(0x50031127, 0x50030994), E142: rt(0x50032138, 0x500319A5), E140: rt(0x50032138, 0x500319A5),
@@ -1788,6 +1802,7 @@ const RTOS_FOUND = {
 // The calls of tsnd_dtq (rtos.tsnd_sites; src/fw/facts.mjs tsndSites): how many each body has (X, a byte scan at the
 // port's place of tsnd_dtq); E143's are the lab's list (src/lab/play.mjs TSND_SITES, D)
 const TSND_COUNT = {
+  E101: 5,
   E143: 11, E146: 11, E147: 11, E144: 11, E139: 11, E134: 11, E137: 11, E142: 11, E140: 11, E125: 11, E145: 9, E133: 8,
   E130: 8, E129: 8, E132: 8, E118: 8, E122: 8, E120: 8, E148: 11,
 };
@@ -1808,6 +1823,7 @@ const APP_SAVES_FOUND = {
   E144: [0x508766E8], E139: [0x50831128], E142: [0x5078949F, 0x5078995F],
 };
 const APP_SAVES_COUNT = {
+  E101: 0,                                                                    // its port places no flash save
   E143: 3, E147: 3, E146: 3, E144: 3, E139: 3, E134: 3, E125: 5, E137: 5, E142: 5, E140: 5, E145: 5, E133: 5, E130: 5,
   E129: 5, E132: 5, E118: 5, E122: 5, E120: 5, E148: 3,
 };
@@ -1871,6 +1887,7 @@ const STROBE_CHARGE_FOUND = {
 // as the EVF starts of E144, E139, E134, E137, E140 and E130 ask the kernel to start (X); none where the change task is
 // static or the name is not held, or held and loaded nowhere (E118, E120 and E122, X)
 const CHANGE_ENTRY_FOUND = {
+  E101: null,
   E143: null, E146: null, E147: null, E144: 0x50173B55, E139: 0x50174F55, E134: 0x5021007A, E137: 0x5016187E,
   E142: 0x50157137, E140: 0x5015713E, E125: null, E145: null, E130: 0x50200556, E133: 0x501F123F, E129: null, E132: null,
   E148: 0x501746A6, E118: null, E122: null, E120: null,
@@ -1884,6 +1901,7 @@ const POWER_OFF_FOUND = {
 // getter); where the map placed all sixteen of E143's (E146, E147, E144, E139, E134, E125) the port's places
 // are among the rule's (X)
 const WRAPPERS_FOUND = {
+  E101: 0,                                                                    // its port places no getter
   E143: [0x50ACF156, 0x50ACF174, 0x50ACF18E, 0x50ACF1A8, 0x50ACF1E0, 0x50ACF1FA, 0x50ACF217, 0x50ACF233, 0x50ACF251,
     0x50ACF2AF, 0x50ACF2CB, 0x50ACF2E7, 0x50ACF303, 0x50ACF31F, 0x50ACF33C, 0x50ACF356],
   E137: [0x507BC059, 0x507BC077, 0x507BC091, 0x507BC0AB, 0x507BC0C7, 0x507BC0FF, 0x507BC119, 0x507BC13F, 0x507BC15C,
@@ -1994,7 +2012,9 @@ const STILL_FOUND = { E143: { convert: 0x50ACC981, focal: { at: 148, size: 4 }, 
 // The index view's record size (play.index; src/fw/facts.mjs indexRecord, docs/hle-gaps/4.8.md 4.8.47), D: the factor
 // nearest the converter's call in convertIndexInfo's loop (E143 `udfu01 76,d2` at 0x50b6c69f, E139 `asl 6,d2` at
 // 0x508a5bc9), read by hand on E143, E139 and E118 and by the rule on the others
-const INDEX_FOUND = { E118: 68, E120: 68, E122: 68, E125: 68, E129: 68, E130: 68, E132: 68, E133: 68, E134: 68, E137: 68, E139: 64, E140: 68, E142: 68,
+const INDEX_FOUND = {
+  E101: 56,                                                                   // D: `udfu01 56,d2` at 0x505bb850
+  E118: 68, E120: 68, E122: 68, E125: 68, E129: 68, E130: 68, E132: 68, E133: 68, E134: 68, E137: 68, E139: 64, E140: 68, E142: 68,
   E143: 76, E144: 64, E145: 68, E146: 76, E147: 76, E148: 76 };
 const TOUCH_INT_FOUND = { E120: { wait: 0x502D9B0C, poll: 0x502D9B4C, word: 0x61879784 },
   E122: { wait: 0x5030C426, poll: 0x5030C466, word: 0x6189F508 }, E144: { wait: 0x5018A924, poll: 0x5018A972, word: 0x620C662C },
@@ -2030,6 +2050,9 @@ const TOUCH_WAKE_FOUND = { E143: { wake: 0x501E4459, sleeps: [] }, E146: { wake:
 // Where GESetEvent reads the event it is given (src/fw/facts.mjs eventSlot at the places of E143's 0x510ba2c2;
 // src/lab/menu.mjs event_slot): 28 bytes above its sp on E143 (D), 32 on E148, whose frame is a word larger (D:
 // 0x50d311eb, 0x50d31291), 28 on the 17 others (X)
+// a function that E101's application does not have: the text it logs on E143, of which E101's image holds none (X)
+const E101_LACKS = { outputHolds: 'getOutputDisplay' };
+const lacks = (code, img, what) => code === 'E101' && !Buffer.from(img.buffer, img.byteOffset, img.length).includes(E101_LACKS[what]);
 const SET_EVENT_E143 = 0x510BA2C2, EVENT_SLOT = 28, EVENT_SLOT_E148 = 32;
 // The wireless manager's request path (wifi_manager; src/fw/facts.mjs wifiManager): E143's as read by hand (D,
 // docs/hle-gaps/4.10.md 4.10.7), the others' as the rule reads them (X); a body not named here has no wait for the
@@ -2321,6 +2344,7 @@ const CUSTOM_E143 = 0x605c4680, STORE_IDS = {
 // own tables (checkedNames, 4.6.28; X, 2026-12-23), with MODE_LANGUAGE at the loader's id. null where the rule
 // refuses (E120, E140, E142 and E145 hold no MODE_DRIVE)
 const NAMES_FOUND = {
+  E101: null,                                                                 // no MODE_DRIVE in its image (X)
   E147: { offset: 0x28803F0, count: 2343, values: 1470, placed: [2468, 15325, 71] },
   E146: { offset: 0x28803F0, count: 2226, values: 1292, placed: [2359, 15285, 63] },
   E143: { offset: 0x28C03F0, count: 2205, values: 1271, placed: [2338, 15285, 63] },
@@ -2571,14 +2595,14 @@ function factsRules(ok, not_run, part) {
     // the block's load address, from its index area (src/lab/resources.mjs)
     const resLoad = loadAddress(head(resFile, INDEX_READ));
     let got;
-    const searches = searchesOf(() => { try { got = readFacts({ img, family: { ...FAMILIES[m.board.family], ...(Object.hasOwn(m.board, 'reset_head') && { reset_head: m.board.reset_head }) }, resLoad }); } catch (e) { got = e.message; } });
+    const searches = searchesOf(() => { try { got = readFacts({ img, family: { ...FAMILIES[m.board.family], ...(Object.hasOwn(m.board, 'reset_head') && { reset_head: m.board.reset_head }) }, resLoad, unread: m.facts_unread }); } catch (e) { got = e.message; } });
     // the placed rules at the port's places (E143: its own; a model not ported yet: none), on the run-time image with
     // the preload rows read, as bin/port.mjs runs them (dialStore reads E125's word table there)
     const at = (v) => (code === 'E143' ? v : !PORTS[code] ? null : PORTS[code][v] === undefined ? v : PORTS[code][v]);
     const preload = typeof got === 'object' ? got.board?.preload ?? [] : [];
     const run = preload.length ? expandImage(raw, { base: m.image_base, preload }) : img;
     let placed;
-    searches.push(...searchesOf(() => { try { placed = readPlacedFacts({ img: run, at }); } catch (e) { placed = e.message; } }));
+    searches.push(...searchesOf(() => { try { placed = readPlacedFacts({ img: run, at, unread: m.facts_unread }); } catch (e) { placed = e.message; } }));
     // every byte search the rules made gives what a plain loop over the image gives; the controls, on E143: an answer
     // without its last offset is told apart, and an image changed in place after its bytes were counted is read as it
     // is now (exposureParams' init taken out, and put back)
@@ -2811,7 +2835,7 @@ function factsRules(ok, not_run, part) {
     if (code === 'E143' || PORTS[code]) {
       const oh = (b) => { try { const h = outputHolds(b, at(OUTPUT_DISPLAY_E143)); return [h.external, h.internal, h.monitor]; } catch (e) { return e.message; } };
       const got = oh(img);
-      ok(same(got, OUTPUT_HOLDS_FOUND[code]), `${code}: outputHolds ${JSON.stringify(got)}, found ${JSON.stringify(OUTPUT_HOLDS_FOUND[code])}`);
+      ok(lacks(code, img, 'outputHolds') ? typeof got === 'string' : same(got, OUTPUT_HOLDS_FOUND[code]), `${code}: outputHolds ${JSON.stringify(got)}, found ${JSON.stringify(OUTPUT_HOLDS_FOUND[code])}`);
       if (code === 'E143') {
         const x = img.slice(); x[0x104FDBB] = 7;
         ok(img[0x104FDBB] === 6 && /tests flags for the answers 5, 7, 2: want 5, 6 and at most 2/.test(oh(x)), `E143 control: the internal EVF's answer made 7 gives ${oh(x)}`);
@@ -3400,7 +3424,7 @@ function factsRules(ok, not_run, part) {
     { const rh = recHeader(img); ok(same(rh, REC_HEADER_FOUND[code]), `${code}: recHeader ${hx(rh ?? 'none')}, found ${hx(REC_HEADER_FOUND[code] ?? 'none')}`); }
     // the RAW edit's Mode in the request to REC; on E118 the controls: its command made another, and a second request
     {
-      const re = (b) => { try { return rawEditMode(b); } catch (e) { return e.message; } }, want = ['E118', 'E120', 'E122'].includes(code) ? 40 : ['E129', 'E130', 'E132', 'E133'].includes(code) ? 48 : 72;
+      const re = (b) => { try { return rawEditMode(b); } catch (e) { return e.message; } }, want = ['E118', 'E120', 'E122'].includes(code) ? 40 : ['E129', 'E130', 'E132', 'E133'].includes(code) ? 48 : code === 'E101' ? 28 : 72;   // (E101 D: 0x50527ea1)
       ok(re(img) === want, `${code}: rawEditMode ${re(img)}, found ${want}`);
       if (code === 'E118') {
         const other = (change) => { const x = img.slice(); change(x); return re(x); };
@@ -3412,7 +3436,7 @@ function factsRules(ok, not_run, part) {
     // the background draw's answer; on E118 the controls: its `cmp 1,d0` (0x50818852) made another, the view's first
     // clear (0x50779794) made nops, and a second copy of the view's call
     {
-      const bg = (b) => { try { return backgroundSync(b, displaySync(run).sync_set); } catch (e) { return e.message; } }, g = bg(run), [id, ...words] = GROUND_FOUND[code];
+      const bg = (b) => { try { return backgroundSync(b, displaySync(run).sync_set); } catch (e) { return e.message; } }, g = bg(run), [id, ...words] = GROUND_FOUND[code] ?? [];
       ok(g?.request === id && g.args === 32 && g.sync_at === 52 && same(g.panels, [0, 1]) && g.words[1] === g.words[0] + 4 && (!words.length || same(g.words, words)), `${code}: backgroundSync ${hx(g)}, found ${hx(GROUND_FOUND[code])}`);
       if (code === 'E118') {
         const other = (change) => { const x = run.slice(); change(x); return bg(x); };
@@ -3517,7 +3541,7 @@ function factsRules(ok, not_run, part) {
     }
     if (code === 'E143' || PORTS[code]) {
       const t = got.touch_shoot, exec = code === 'E143' ? TOUCH_SHOOT_E143.exec : PORTS[code][TOUCH_SHOOT_E143.exec];
-      ok(same(t && [t.area.tra, t.area.fn, t.area.object, t.area.alloc, t.gesture.tra, t.gesture.kind], TOUCH_SHOOT_FOUND[code]) && t.exec === exec,
+      ok(same(t && [t.area.tra, t.area.fn, t.area.object, t.area.alloc, t.gesture.tra, t.gesture.kind], TOUCH_SHOOT_FOUND[code]) && t?.exec === exec,
         `${code}: touch_shoot ${hx(t ?? got)}, found ${hx(TOUCH_SHOOT_FOUND[code] ?? 'none')} with the exec ${hx(exec)}`);
       if (code === 'E143') ok(same(t, TOUCH_SHOOT_E143), `E143: touch_shoot ${hx(t)}, the lab's constant ${hx(TOUCH_SHOOT_E143)}`);
     }
@@ -3686,7 +3710,7 @@ function factsRules(ok, not_run, part) {
       ok(p.length === 1 && /not word-aligned|has the bit/.test(e), `${code} control: the post's load (${p.length} places) at the map's ${hx(MAP_IPI[code])}: ${e ?? 'taken'}`);
     }
     // the function the audio level's request posts to CPU 2, and the port's place of E143's at it ('post-load')
-    if (code === 'E143' || PORTS[code]) ok(LEVEL_FUNC_FOUND[code] !== undefined && placed?.xcpu?.level_func === LEVEL_FUNC_FOUND[code] && at(0x50AAA173) === LEVEL_FUNC_FOUND[code], `${code}: xcpu ${hx(placed?.xcpu ?? placed)}, A() ${hx(at(0x50AAA173))}, found ${hx(LEVEL_FUNC_FOUND[code])}`);
+    if (code === 'E143' || PORTS[code]) ok(LEVEL_FUNC_FOUND[code] !== undefined && (placed?.xcpu?.level_func ?? null) === LEVEL_FUNC_FOUND[code] && at(0x50AAA173) === LEVEL_FUNC_FOUND[code], `${code}: xcpu ${hx(placed?.xcpu ?? placed)}, A() ${hx(at(0x50AAA173))}, found ${hx(LEVEL_FUNC_FOUND[code])}`);
     // the frame period words at the port's places of the vtotal functions, and the port's A() of E143's words
     const pf = PERIOD_FOUND[code];
     if (pf && (code === 'E143' || PORTS[code])) {

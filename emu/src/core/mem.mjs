@@ -167,7 +167,7 @@ function watchCheck(a, w, dir, v) {
     }
   }
 }
-// ---- the data cache (off unless OM_EMU_DCACHE=1 or setDataCache(true); A-DCACHE) -----------------------------------
+// ---- the data cache (off unless OM_EMU_DCACHE=1, host/boot.mjs, or setDataCache(true); A-DCACHE) -----------------------------------
 // A write-back data cache, as the E-PM2's MN103 cores have (CHCTR 0x8070: the boot sets I and D enable; no
 // code sets the write-mode bits, so they keep the reset value; write-back is I, AM33-2's CHCTR layout). Modelled only
 // as far as a held store goes: a CPU store through a cached view of RAM (0x6xxxxxxx, 0x7xxxxxxx) writes into its
@@ -183,7 +183,7 @@ export let DC_LINES = 1024;
 // real cache, which also allocates on reads (not modelled). Calibrated by the camera (I): a store read uncached a few
 // hundred instructions later saw memory (webcam-12, the task entry), one read 500 ms later saw the store (webcam-13,
 // the Backlit LCD level word).
-export let DC_AGE = Number(globalThis.process?.env?.OM_EMU_DCACHE_AGE ?? 10000);
+export let DC_AGE = 10000;
 let DC = null;                                        // core number -> Map(physical line offset -> {d: bytes, p: VA page})
 const DCP = new Int32Array(65536);                    // VA page -> held lines read through it (its load entry is off)
 export const DCSTAT = { held: 0, written: 0, flushes: 0 };
@@ -194,9 +194,9 @@ const dcCached = (a) => { const t = (a >>> 28); return t === 6 || t === 7; };
 function dcCore() { return 0; }
 function dcOn() { const b = RP[0]; return b >= 0 && (U8[b + DC_ADDR] & 2) !== 0; }   // CHCTR bit 1: D-cache enable
 function dcMap() { const c = dcCore(); let m = DC.get(c); if (m === undefined) DC.set(c, m = new Map()); return m; }
-export function setDataCache(on, lines = DC_LINES) {
+export function setDataCache(on, lines = DC_LINES, age = DC_AGE) {
   if (DC !== null) dcFlushAll();
-  DC_LINES = lines;
+  DC_LINES = lines; DC_AGE = age;
   DC = on ? new Map() : null;
   DCP.fill(0); DCSTAT.held = 0; DCSTAT.written = 0; DCSTAT.flushes = 0;
   for (let p = 0; p < 65536; p++) restorePage(p);
@@ -328,7 +328,7 @@ export function initMemory(dramBytes) {
   SON = false; SSTORE = []; SREAD = []; SREP = null; SPW.fill(0); SPR.fill(0); SDC = null; SLOW = null;
   PARTR = null; PART.fill(0); lockSpan = 0; LOCK.fill(0);
   CODEPG.fill(0);
-  DC = (globalThis.process?.env?.OM_EMU_DCACHE === '1') ? new Map() : null; DCP.fill(0);
+  DC = DC === null ? null : new Map(); DCP.fill(0);
   DCSTAT.held = 0; DCSTAT.written = 0; DCSTAT.flushes = 0;
   winNext = DRAM_OFF + dramBytes;
   stub = null;

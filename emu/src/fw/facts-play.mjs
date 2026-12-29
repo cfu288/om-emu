@@ -531,9 +531,6 @@ export function guiCanvas(img) {
     const b = o - (GUI_BANK.length - 2), k = GUI_BANK_IDS.indexOf(img[o + 2]);
     if (img[o + 1] === 0x00 && k >= 0 && b >= 0 && bytesAt(img, b, GUI_BANK)) banks[k].push([u32(img, b + 21), u32(img, b + 27), img[b + 1]]);
   }
-  // no bank set up in this form at all: E101's GUI sets up its kind-3 canvas another way (0x508ac4ef, base 0xbe0eda00,
-  // 896 x 600, X: bin/port.mjs), so its canvas is the model's to give (src/fw/models.mjs gui)
-  if (banks.every((x) => x.length === 0)) return undefined;
   const bad = banks.findIndex((x) => x.length !== 1);
   if (bad >= 0) throw new Error(`guiCanvas: ${banks[bad].length} setups of bank 0x${GUI_BANK_IDS[bad].toString(16)}, want 1`);
   const sizes = banks.map(([[, size]]) => size);

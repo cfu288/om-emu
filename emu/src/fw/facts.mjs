@@ -122,7 +122,7 @@ export * from './facts-imglib.mjs';
 // lens task; no rec_file part where CPU 0's kcb is not or none of recFile, recFileQueue, recFileInline and recFileFrame
 // reads one; no exif_shot part where there is none either, or its exif has the EXIF set). Throws where both AE forms are
 // found.
-export function readPlacedFacts({ img, at }) {
+export function readPlacedFacts({ img, at, unread = {} }) {
   const facts = {}, getter = at(MODULE_STATE_GET), loader = at(LANG_LOADER), interp = at(AE_INTERP), component = at(COMPONENT_GETTER_E143);
   const qewr = at(OLYQEWR_E143), qerd = at(OLYQERD_E143), kcb = at(KCB0_E143), wup = at(WUP_TSK_E143), tsnd = at(TSND_DTQ_E143);
   const dbInit = at(DB_INIT_E143), flashSave = at(FLASH_SAVE_E143);
@@ -173,7 +173,8 @@ export function readPlacedFacts({ img, at }) {
   }
   if (Object.keys(period).length) facts.frame_period = period;
   if (hwInit !== null) facts.hw_timer = hwTimer(img, hwInit);
-  if (crtCall !== null) facts.crt = { clock_read: crtClockRead(img, crtCall) };
+  const clockRead = crtCall !== null ? unlessUnread(unread, crtClockRead, img, crtCall) : undefined;
+  if (clockRead !== undefined) facts.crt = { clock_read: clockRead };
   const levelRet = at(LEVEL_POST_RETURN_E143), ipiPost = at(IPI_POST_E143);
   if (levelRet !== null && ipiPost !== null) facts.xcpu = { level_func: levelFunc(img, levelRet, ipiPost) };
   const rtos = { ...(kcb !== null && { init_task: initTask(img, kcb) }), ...(wup !== null && { ta_wu: taWu(img, wup) }), ...(tsnd !== null && { tsnd_sites: tsndSites(img, tsnd) }) };
@@ -257,7 +258,8 @@ export function readPlacedFacts({ img, at }) {
   if (recF !== undefined) facts.af_result = afResult(img, at);
   // whether S1 runs an AF (the ids of the sequence parts' focus-mode test, or of their AF lock mode) as HALF_AF asks it,
   // on every body (finding 200)
-  facts.half_af = halfAf(img, at);
+  const half = unlessUnread(unread, halfAf, img, at);
+  if (half !== undefined) facts.half_af = half;
   if (recF !== undefined) facts.take_free = takeFree(img, at);
   // REC_MAIN's receive of a request as S-RECREQ runs it for an HDR merge, on the same bodies
   if (recF !== undefined) facts.rec_request = recRequest(img, at);
@@ -318,6 +320,14 @@ export function readPlacedFacts({ img, at }) {
   return facts;
 }
 
+// A rule that a body gives up by name (src/fw/models.mjs facts_unread: {rule: why}): its fact is left out, so fact() throws
+// where the lab needs it. The rule runs all the same, and one that reads the body by now throws here: the row is to go.
+function unlessUnread(unread, rule, ...args) {
+  if (!Object.hasOwn(unread, rule.name)) return rule(...args);
+  try { rule(...args); } catch { return undefined; }
+  throw new Error(`${rule.name} reads this body: take it out of facts_unread (src/fw/models.mjs)`);
+}
+
 // What the rules read from one body (src/fw/ports.mjs FACTS[code], written by bin/port.mjs): img is its main block
 // expanded in place (src/fw/expand.mjs with preload []), family its board family's facts (src/fw/board.mjs: reset_head,
 // sram, sram_size, vsc), resLoad its resource block's load address (src/lab/resources.mjs loadAddress). Returns {board:
@@ -341,7 +351,7 @@ export function readPlacedFacts({ img, at }) {
 // reads none, E120's, which S-FRAMEWAIT then
 // leaves out,
 // src/lab/menu.mjs; mm_init null where its rule reads none, every body but the E118 family's). Throws for a reset_head with no rule here, and where a rule throws.
-export function readFacts({ img, family, resLoad }) {
+export function readFacts({ img, family, resLoad, unread = {} }) {
   const facts = {};
   if (family.reset_head === 'flash-copy') {
     const { library, preload } = resetHead(img);
@@ -349,7 +359,7 @@ export function readFacts({ img, family, resLoad }) {
   } else if (family.reset_head !== null) throw new Error(`readFacts: board reset_head ${JSON.stringify(family.reset_head)} has no rule here`);
   facts.board = { ...facts.board, vector_page: vectorPage(img) };
   if (family.vsc.kind === 3) facts.board.vsc = { levels: vscLevels(img, family.vsc.base) };
-  const loader = resLoader(img, resLoad);
+  const loader = unlessUnread(unread, resLoader, img, resLoad);
   if (loader !== undefined) facts.res = { font_limit: loader.font.limit, string_limit: loader.string.limit };
   const take = guiTake(img);
   const caller = guiCaller(img, take), task = guiTask(img);
@@ -381,8 +391,8 @@ export function readFacts({ img, family, resLoad }) {
   if (dial !== undefined) facts.dial = dial;
   facts.touch_panel = { driver: touchDriver(img) };
   facts.lens = { mount: lensMount(img), focal: builtinFocal(img), flags: lensWords(img), aperture: lensAperture(img), focus: lensFocus(img) };
-  facts.ae_plan = aePlan(img);
-  facts.ae_result = aeResult(img);
+  facts.ae_plan = unlessUnread(unread, aePlan, img);
+  facts.ae_result = unlessUnread(unread, aeResult, img);
   const meter = aeMeter(img);
   if (meter !== undefined) facts.ae_meter = meter;
   const old = meter === undefined ? aeMeterOld(img) : undefined;
@@ -401,7 +411,7 @@ export function readFacts({ img, family, resLoad }) {
   if (shooting !== undefined) facts.shooting = shooting;
   const shootEnd = shootingEnd(img);
   if (shootEnd !== undefined) facts.shooting_end = shootEnd;
-  const release = releaseCalls(img);
+  const release = unlessUnread(unread, releaseCalls, img);
   if (release !== undefined) facts.release = release;
   const direct = funcDirect(img);
   if (direct !== undefined) facts.func_direct = direct;
@@ -415,7 +425,7 @@ export function readFacts({ img, family, resLoad }) {
     if (timecode !== undefined) facts.movie_second_timecode = timecode;
     facts.movie_second_file = movieSecondFile(img);
   }
-  const touchShot = touchShoot(img);
+  const touchShot = unlessUnread(unread, touchShoot, img);
   if (touchShot !== undefined) facts.touch_shoot = touchShot;
   const sound = soundLevel(img);
   if (sound !== undefined) facts.sound_level = sound;
@@ -445,20 +455,17 @@ export function readFacts({ img, family, resLoad }) {
   const media = mediaHls(img, storage);
   if (media !== undefined) facts.media = media;
   facts.recorder = recorder(img);
-  const dcf = dcfCounts(img);
-  if (dcf !== undefined) facts.dcf = { counts: dcf };
+  facts.dcf = { counts: unlessUnread(unread, dcfCounts, img) };
   facts.erase = pictureErase(img);
-  facts.picture_edit = pictureEdit(img);
+  facts.picture_edit = unlessUnread(unread, pictureEdit, img);
   facts.media_status = mediaStatus(img);
-  const mount = mountState(img);
-  if (mount !== undefined) facts.mount_state = mount;
+  facts.mount_state = unlessUnread(unread, mountState, img);
   const usbOff = usbPowerOff(img);
   if (usbOff !== undefined) facts.power_off = { usb_disconnect: usbOff };
-  const gui = guiCanvas(img);
-  if (gui !== undefined) facts.gui = gui;
+  facts.gui = unlessUnread(unread, guiCanvas, img);
   if (family.dram_rule !== 'mm-bank0' && family.dram_rule !== 'gui') throw new Error(`readFacts: board dram_rule ${JSON.stringify(family.dram_rule)} has no rule here`);
-  if (gui !== undefined) facts.board.dram_size = family.dram_rule === 'mm-bank0' ? mmDramSize(mmBank0(img), gui) : dramSize(gui);
-  facts.board.lv_bank = lvBank(img);
+  if (facts.gui !== undefined) facts.board.dram_size = family.dram_rule === 'mm-bank0' ? mmDramSize(mmBank0(img), facts.gui) : dramSize(facts.gui);
+  facts.board.lv_bank = unlessUnread(unread, lvBank, img);
   const recview = recViewStandby(img);
   facts.recview = recview ?? null;
   facts.touch_int = touchIntWait(img) ?? null;
@@ -475,10 +482,10 @@ export function readFacts({ img, family, resLoad }) {
   if (propStoreInit !== undefined) facts.prop_store = propStoreInit;
   facts.ctors = ctorTables(img);
   facts.hdmi = { calib: hdmiCalib(img) };
-  facts.strobe_charge = strobeCharge(img);
+  facts.strobe_charge = unlessUnread(unread, strobeCharge, img);
   facts.pic_sizes = picSizes(img);
   facts.shoot_hist = shootHistogram(img);
-  return facts;
+  return Object.keys(unread).length ? JSON.parse(JSON.stringify(facts)) : facts;        // (without the undefined ones)
 }
 
 // The E143 addresses the rules place in a body (bin/port.mjs rulePairs, src/fw/place.mjs placer): E143 address -> {to,

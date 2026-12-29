@@ -105,8 +105,9 @@ function body(c) {
   checkBase(c, raw, m.image_base);
   const res = fs.readFileSync(path.join(REPO, resPath(m))), board = boardOf(c);
   const img0 = expandImage(new Uint8Array(raw), { base: m.image_base, preload: [] });
-  const facts = readFacts({ img: img0, family: board, resLoad: loadAddress(res) });
-  const lb = resLoader(img0, loadAddress(res)), loaderPairs = new Map();
+  const facts = readFacts({ img: img0, family: board, resLoad: loadAddress(res), unread: m.facts_unread });
+  // (a body that gives the loader's rule up has no pairs of its slots)
+  const lb = Object.hasOwn(m.facts_unread ?? {}, 'resLoader') ? null : resLoader(img0, loadAddress(res)), loaderPairs = new Map();
   if (lb) for (const [va, vb] of [[loaderA.font.slot, lb.font.slot], [loaderA.images.first, lb.images.first],
     [loaderA.images.last, lb.images.last], [loaderA.string.slot, lb.string.slot]]) {
     loaderPairs.set(va, vb).set(alias(va), alias(vb));
@@ -297,7 +298,9 @@ function port(code) {
   const { place, mapPlace } = placer({ a: A, b: B, baseA: BASE_A, baseB: BASE_B, map, entries, dramSize: DRAM_A, scratch: BOARD_B.scratch, loaderPairs, rulePairs, overrides, carried });
   // the rules that read code relative to an E143 function, at its place here (src/fw/facts.mjs readPlacedFacts), and the
   // E143 addresses they place (src/fw/facts.mjs placedRulePlaces)
-  Object.assign(facts, readPlacedFacts({ img: B, at: (v) => place(v)?.to ?? null }));
+  const anchors = new Set();                               // the addresses the placed rules asked for
+  const anchor = (v) => { anchors.add(v); const p = place(v); return p === null || (M.map_unproven && p.how === 'kept') ? null : p.to; };
+  Object.assign(facts, readPlacedFacts({ img: B, at: anchor, unread: M.facts_unread }));
   for (const [v, p] of placedRulePlaces(facts, A, place)) rulePairs.set(v, p);
   // A fact the MODELS entry also gives by hand must agree with the rule; the lab then refuses it given both ways, so its
   // hand copy is to be deleted (listed at the end).
@@ -318,6 +321,9 @@ function port(code) {
   for (const v of lits) {
     if (FIXED.has(v)) continue;
     const p = place(v); if (!p) continue;
+    // map_unproven (src/fw/models.mjs): the map's places on this body are no evidence, so A() gives none of them out but
+    // the anchors, which the rule that starts at each one tests by the code there
+    if (M.map_unproven && (!anchors.has(v) || p.how === 'kept') && !M.map_unproven.as_is.includes(v) && !rulePairs.has(v) && !effective(code).has(v)) { unmapped.set(v, []); continue; }
     if (p.to === null) unmapped.set(v, []); else table.set(v, p);
   }
   // count A(0x...) sites in src/ and record unmapped locations

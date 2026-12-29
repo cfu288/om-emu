@@ -17,6 +17,9 @@ import { createHash } from 'node:crypto';
 import { walkBytes, decodeBlock } from '../src/fw/olyfw.mjs';
 import { MODELS } from '../src/fw/models.mjs';
 import zlib from 'node:zlib';
+import { setDataCache } from '../src/core/mem.mjs';
+
+if (process.env.OM_EMU_DCACHE === '1') setDataCache(true, undefined, Number(process.env.OM_EMU_DCACHE_AGE ?? 10000));
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 
