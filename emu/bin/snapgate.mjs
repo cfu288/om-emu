@@ -20,7 +20,6 @@
 // Reports the detours (how each ended), snapshot sizes and the snapshot and restore times. Exit 1 on a difference.
 import os from 'node:os';
 import path from 'node:path';
-import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { runScenarios, osdDoc, loadImage, loadBlock, firstDivergence, CALLS_DIR, STAGE1, STAGE2 } from './run.mjs';
 import { dump } from '../src/trace/tracer.mjs';
@@ -30,13 +29,19 @@ import { BP } from '../src/core/interp.mjs';
 import * as mem from '../src/core/mem.mjs';
 import { IMAGE_BASE, IMAGE_END } from '../src/fw/model.mjs';
 import { snapshotDevices } from '../src/debug/snapshot.mjs';
+import { parseArgs } from '../checks/lib/args.mjs';
+import { exitFor } from '../checks/lib/env.mjs';
 
-const argv = process.argv.slice(2);
-const opt = (f, d) => { const i = argv.indexOf(f); if (i < 0) return d; const v = argv[i + 1]; argv.splice(i, 2); return v; };
-const calls = path.resolve(opt('--calls', CALLS_DIR));
-const per = Number(opt('--detours', 20));
-const names = argv;
-if (!names.length) { console.error('usage: snapgate.mjs SCENARIO... [--calls DIR] [--detours N]'); process.exit(2); }
+const SPEC = [{ opt: '--calls', type: 'path', default: CALLS_DIR, metavar: 'DIR' }, { opt: '--detours', type: 'int', default: 20, metavar: 'N' },
+  { name: 'names', positional: true, rest: true, metavar: 'SCENARIO' }];
+let calls, per, names;
+try {
+  const a = parseArgs('snapgate.mjs', process.argv.slice(2), SPEC);
+  ({ detours: per, names } = a);
+  calls = path.resolve(a.calls);
+  if (!names.length) a.error('no SCENARIO');
+  if (per < 1) a.error(`--detours ${per}: a positive count`);
+} catch (e) { process.exit(exitFor('snapgate.mjs', e)); }
 
 let bad = 0;
 const fail = (m) => { bad++; console.log(`  FAIL ${m}`); };

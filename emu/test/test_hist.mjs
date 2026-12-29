@@ -1,25 +1,27 @@
-// The VSC's histogram unit in play (E143, control camapp 3; docs/hle-gaps.md 4.2.7, docs/om1-vsc-spec.md section 13;
+// The VSC's histogram unit in play (E143, control camapp 3; docs/hle-gaps/4.2.md 4.2.7, docs/om1-vsc-spec.md section 13;
 // the device's own units are test_dev.mjs vscHistUnits):
-//   histLiveSession  the live histogram with S-SCENE's live view, without and with --cpu2 native: the session runs on
+//   histLiveSession  the live histogram with S-SCENE's live view, with --cpu2 stand-in and with --cpu2 native (E143's
+//                  default since 2026-11-26): the session runs on
 //                  where it stopped at the first end with IMG1 on (HIST_UNMODELLED at 0x501e153d); the run the live
 //                  view starts under has no source and its bins, which the firmware keeps, read 0 (A-VSCHIST-5); from
 //                  then on the firmware's read (0x501e150e) returns the unit's bins, 128 a run, the full area and
 //                  the spot area in turn; the unit's bins are the histogram of IMG1 as the TFT's composite shows it
 //                  inside the area, scaled and clipped as HIST3 says (A-VSCHIST-4), counted here from the composite;
 //                  they reach the GUI's drawHistogram request (the two series the GUI copies for OSD_DRAW_CPU2);
-//                  without CPU 2 the box stays as the GUI cleared it (S-MODACK answers the send), with --cpu2 native
+//                  with the stand-in the box stays as the GUI cleared it (S-MODACK answers the send), with CPU 2 native
 //                  OSD_DRAW_CPU2 draws every column from them (0x51015fe9..0x51016087: the spot series from the
 //                  bottom, the full series above it); with a moving scene the bins change from run to run with no
 //                  composite taken in between (the unit asks S-SCENE for the frame of its time)
-//   histInfoSession  playback's histogram with the play module native (the Player's camapp_play_native), without and
-//                  with --cpu2 native: INFO's detail view runs the unit four times on the picture's plane (IMG1, found
+//   histInfoSession  playback's histogram with the play module native (the Player's camapp_play_native), with --cpu2
+//                  stand-in and native: INFO's detail view runs the unit four times on the picture's plane (IMG1, found
 //                  by its DMA address), HIST2[25:24] 0, 1, 2, 3 for Y, R, G, B, 32 bins each; the bins are the
-//                  histograms of a test pattern the test writes into the plane at the first start (S-PLAYDEC, the
-//                  lab's stand-in for the decode, writes no pixel), counted here by the lab's PNG conversion
+//                  histograms of a test pattern the test writes into the plane at the first start (over the detail
+//                  view the decode wrote before it, docs/hle-gaps/4.1.md 4.1.45; X: the bins are the pattern's, so a
+//                  pattern the test knows), counted here by the lab's PNG conversion
 //                  (A-VSCHIST-6); they reach CapPlh's four buffers and the GUI draws them as four panels of bars in
 //                  GUI layer 1, white, red, green and blue, each bar ceil(bin * 78 / 32) rows high; the detail view's
-//                  frame is refused for the highlight unit's area alone (HIAREA1-3, FEATURE_UNOBSERVED): the next stop
-//   histEvfSession  the EVF switch under the running histogram (docs/hle-gaps.md 4.2.7, 4.3.6, 4.3.10): the lab's
+//                  frame composes, with its highlight warning on (test_hilight.mjs)
+//   histEvfSession  the EVF switch under the running histogram (docs/hle-gaps/4.2.md 4.2.7, docs/hle-gaps/4.3a.md 4.3.6, docs/hle-gaps/4.3a.md 4.3.10): the lab's
 //                  DISPLAY cmd 2 OPEN of the EVF made with a run on (the open of the lab's own switch, camapp 1 and
 //                  2's, and camapp 3's until its switch became the firmware's own): the run that is on ends on the
 //                  TFT's channel, which still runs (the open has changed the opened word and not yet closed the
@@ -29,6 +31,8 @@
 //                  first: DISPLAY cmd 15 waits for the run that is on, which ends on the TFT still open (the same end
 //                  branch with the device open, no errlog), and only then does TRA 588 open the EVF
 //   node emu/test/test_hist.mjs [live|info|evf]
+import { partNamed } from './testrun.mjs';
+
 const h8 = (v) => '0x' + (v >>> 0).toString(16);
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
@@ -46,20 +50,20 @@ const BIN_READ_RETURN = 0x501D7128, REQ_BINS = 0x62A3EACC, START_PATH = 0x501D6B
 // {498, 271}) and the firmware's values for them: 128 bins, clip 64, HIST3[15:0] = 2 s with s = 1024 << 16 / (800 *
 // 600) = 139 and (1024 >> 3) << 16 / (100 * 75) = 1118 (0x501d6d24..4b, 0x501d6d87..b1)
 const LIVE = { full: 0x00940320, spot: 0x01F20064, hist2: 0x00100112, hist3: { full: 0x00400116, spot: 0x004008BC }, bins: 128 };
-// the GUI's copy of its drawHistogram request for OSD_DRAW_CPU2 (docs/hle-gaps.md 4.6.2: 36 bytes, then the plane
+// the GUI's copy of its drawHistogram request for OSD_DRAW_CPU2 (docs/hle-gaps/4.6.md 4.6.2: 36 bytes, then the plane
 // descriptor and the two series): x, y, width, height at +4, the series at +12 (the full area's) and +16 (the
 // spot's), the scale at +20, the bin count at +24, the two bin limits at +26 / +28 and the colours at +31..+34
 const DRAW_REQ = 0xA33EB558, DRAW_SERIES = [0xA33EB58C, 0xA33EB78C], OSD_STRIDE = 1664;
-// playback (X: INFO's request, CapPlh::execute 0x50be03c2): 32 bins, clip 32, the detail view's picture 474 x 316 at
-// {24, 62} of the window, HIST3[15:0] = 2 * (256 << 15 / (474 * 316)) = 112; CapPlh's buffers of kinds 1..4 (Y, R,
+// playback (X: INFO's request, CapPlh::execute 0x50be03c2): 32 bins, clip 32, the detail view's 4:3 picture (H-PICSIZE)
+// 450 x 338 at {36, 51} of the window, HIST3[15:0] = 2 * (256 << 15 / (450 * 338)) = 110; CapPlh's buffers of kinds 1..4 (Y, R,
 // G, B: 0x50be033a); the four panels of the detail view in GUI layer 1 (X): bars of 11 pixels every 10 from x 555,
 // the panels' bottom rows, 78 rows a panel
-const PLAY = { hist2: 0x00100110, hist3: 0x00200070, bins: 32, area: [24, 62, 474, 316], buffers: [0x62B1205C, 0x62B11E5C, 0x62B11C5C, 0x62B11A5C] };
+const PLAY = { hist2: 0x00100110, hist3: 0x0020006E, bins: 32, area: [36, 51, 450, 338], buffers: [0x62B1205C, 0x62B11E5C, 0x62B11C5C, 0x62B11A5C] };
 const PANEL = { x: 555, pitch: 10, bottoms: [129, 215, 301, 387], rows: 78 };
 const GUI_DISP_DETAIL = '0x050b';
 // the opened word and the histogram's run word (vsc spec section 13), the ISR's error log
 const OPENED = 0xA32DB39C, HIST_RUN = 0x62A3EAF8, HIST_ERRLOG = 0x37001418, OPEN_TFT = 1, OPEN_EVF = 2;
-// the histogram's stop, DISPLAY cmd 15 (0x501d709f: waits up to 50 ms for the running run's end; hle-gaps 4.2.7)
+// the histogram's stop, DISPLAY cmd 15 (0x501d709f: waits up to 50 ms for the running run's end; hle-gaps/4.2.md 4.2.7)
 const HIST_STOP = 0x501D709F;
 
 async function setup() {
@@ -69,7 +73,9 @@ async function setup() {
   const { ycc_to_rgb } = await import('../src/lab/display.mjs');
   const env = { rom: loadImage(), resBlock: loadBlock(), nand: loadNand(), createHash, wallClock: () => performance.now() / 1000 };
   const player = (opts = {}, a15 = 'on') => {
-    const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15, out: '<out>', no_wait_on_error: true, ...(opts.cpu2 ? { cpu2: 'native' } : {}) }, env);
+    // opts.cpu2: true --cpu2 native, false --cpu2 stand-in, absent the model's default (native on E143)
+    const cpu2 = opts.cpu2 === undefined ? {} : { cpu2: opts.cpu2 ? 'native' : 'stand-in' };
+    const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15, out: '<out>', no_wait_on_error: true, camapp: '1', ...cpu2 }, env);
     pl.camapp_components = true; pl.camapp_native_tra = true;
     if (opts.play) pl.camapp_play_native = true;
     pl.open_session();
@@ -102,7 +108,7 @@ export async function histLiveSession() {
   const ok = (cond, what) => { checks++; if (!cond) bad.push(what); };
   const { player, tools } = await setup();
   for (const cpu2 of [false, true]) {
-    const tag = `live${cpu2 ? ' --cpu2 native' : ''}`;
+    const tag = `live --cpu2 ${cpu2 ? 'native' : 'stand-in'}`;
     let pl = null;
     try {
       pl = player({ cpu2 });
@@ -117,7 +123,7 @@ export async function histLiveSession() {
         if (k >= 100) throw new Error('no histogram run began in 200 ms');
         s.idle_slice(lab.lab_time() + 2e6);
       }
-      pl.run_input({ type: 'scene', change: { preset: 'static', liveview: true } });
+      pl.run_input({ type: 'scene', change: { preset: 'chart', liveview: true } });
       idle(1500);
       const after = reads.slice(before), kept = after.filter((r) => r.unit?.source === false), counted = after.filter((r) => r.unit?.source === true);
       const used = pl.stand_ins_in_use();
@@ -153,14 +159,14 @@ export async function histLiveSession() {
       const series = DRAW_SERIES.map((a) => words(a, LIVE.bins));
       ok(n === LIVE.bins && same(series[0], want.full) && same(series[1], want.spot),
         `${tag}: the GUI's drawHistogram request (${n} bins) carries them: the series at +12 the full area's (${same(series[0], want.full)}), at +16 the spot's (${same(series[1], want.spot)})`);
-      // the box in GUI layer 1: untouched without CPU 2; with it every column drawn from the two series
+      // the box in GUI layer 1: untouched under the stand-in; with CPU 2 native every column drawn from the two series
       const box = { x: q16(4), y: q16(6), w: q16(8), h: q16(10), scale: (req[20] | req[21] << 8 | req[22] << 16 | req[23] << 24) >>> 0 };
       const base = (ch.m[R.OSD2_SADR / 4] << 4) >>> 0, px = lab.sim.read(base + OSD_STRIDE * box.y, OSD_STRIDE * box.h);
       const at = (x, row) => px[OSD_STRIDE * row + box.x + x];
       if (!cpu2) {
         const values = new Set();
         for (let row = 0; row < box.h; row++) for (let x = 0; x < box.w; x++) values.add(at(x, row));
-        ok(box.w === 256 && box.h === 63 && values.size === 1, `${tag}: no CPU 2: the ${box.w} x ${box.h} box at {${box.x}, ${box.y}} holds one value (${[...values]}): S-MODACK answers the send, nothing is drawn`);
+        ok(box.w === 256 && box.h === 63 && values.size === 1, `${tag}: the ${box.w} x ${box.h} box at {${box.x}, ${box.y}} holds one value (${[...values]}): S-MODACK answers the send, nothing is drawn`);
       } else {
         const o = s.cpu2.osd, limits = [q16(26), q16(28)], colours = { low: req[31], mid: req[32], high: req[33], spot: req[34] };
         let wrong = 0, drawn = 0;
@@ -194,10 +200,10 @@ export async function histInfoSession() {
   let checks = 0;
   const ok = (cond, what) => { checks++; if (!cond) bad.push(what); };
   const { player, tools, ycc_to_rgb } = await setup();
-  // the test's picture, in place of the decode S-PLAYDEC does not make: Y x / 2 in column x, Cb 96, Cr 176
+  // the test's picture, written over the detail view's decode: Y x / 2 in column x, Cb 96, Cr 176
   const pattern = (x) => [Math.min(255, x >> 1), 96, 176];
   for (const cpu2 of [false, true]) {
-    const tag = `INFO${cpu2 ? ' --cpu2 native' : ''}`;
+    const tag = `INFO --cpu2 ${cpu2 ? 'native' : 'stand-in'}`;
     let pl = null;
     try {
       pl = player({ cpu2, play: true });
@@ -258,14 +264,11 @@ export async function histInfoSession() {
       const hue = rgb.map(([r, g, b]) => (Math.min(r, g, b) > 200 ? 'white' : r > g && r > b ? 'red' : g > r && g > b ? 'green' : b > r && b > g ? 'blue' : '?'));
       ok(heights.every((h, p) => same(h, tall[p])) && same(hue, ['white', 'red', 'green', 'blue']),
         `${tag}: the GUI's four panels of bars follow the bins (${heights.map((h, p) => same(h, tall[p]))}; e.g. B's bars ${heights[3].join(' ')}), drawn ${hue.join(', ')} (palette indices ${colours.map(h8)}: ${JSON.stringify(rgb)})`);
-      // the detail view's frame, the next stop (X), outside the unit: refused for the highlight unit's area HIAREA1-3
-      // alone (written at PLAY by 0x501e1c14 / 0x501e1c47 / 0x501e1c51, in A13's never-written class):
-      // FEATURE_UNOBSERVED at each of the three and at nothing else
+      // the detail view's frame composes, its highlight warning on (A-HILIGHT-2, test_hilight.mjs; until 4.2.10 it was
+      // refused for the unit's registers)
       let frame = null;
       try { frame = Array.isArray(s.frame()[2]) ? 'composes' : 'no frame'; } catch (e) { frame = e.message; }
-      const refusals = [...frame.matchAll(/"(\w+) pc 0x[0-9a-f]+ ch (\d) off 0x([0-9a-f]{4}) /g)].map((m) => `${m[1]} ${m[2]} ${m[3]}`);
-      ok(/^composite FEATURE_UNOBSERVED: /.test(frame) && same(refusals, ['048c', '0490', '0494'].map((o) => `FEATURE_UNOBSERVED ${TFT} ${o}`)),
-        `${tag}: the detail view's frame is refused for HIAREA1-3 alone (${refusals.join(', ')}): ${frame.slice(0, 300)}`);
+      ok(frame === 'composes' && pl.stand_ins_in_use().includes('A-HILIGHT-2'), `${tag}: the detail view's frame composes with the highlight unit on: ${frame.slice(0, 300)}`);
     } catch (e) { bad.push(`${tag}: ${e.message.slice(0, 700)}`); }
     try { pl?.close_session(); } catch { /* the session stopped */ }
   }
@@ -286,6 +289,26 @@ export async function histEvfSession() {
     lab.observe(ISR_ACKED, () => acked.push(ch.w[R.INTST1 / 4]), 'test: the ISR\'s return');
     return { ends, posts, acked };
   };
+  // A run on the TFT under way and the DISPLAY task free: past the start's date prompt (the shooting screen, panel 10,
+  // in 50 ms slices, at most 1 s), then frame by frame (at least one frame, at most twelve) until the unit runs a run
+  // the firmware started (the run word 1, the unit RUNNING: it ends at the next frame boundary) and the DISPLAY task
+  // waits in its receive (not in a command's vsync wait, K-DISPVSYNC), so that a command sent now runs at once. Until
+  // H-AUDSTART ran before the lens's start (docs/hle-gaps/4.1.md 4.1.37, 4.1.42) the start's step ended on the prompt
+  // in that state, and the sessions acted at once; since then the prompt ends inside the step (the lens's state event
+  // 100 ms after the bring-up), the step ends with the shooting screen's draws still queued for the DISPLAY task (X:
+  // the open taken 106.7 ms later, the run ended on the TFT still open), and an open made with the run armed, not
+  // yet running, met its end 219 ms later, past the open's change (X). With the old order and the wait for the
+  // shooting screen, the first boundary with a run under way found the DISPLAY task in a command's vsync wait (X: at
+  // 3424.914 ms; the open waited behind it, and the run ended 30.7 ms after the open on the TFT still open)
+  const underRun = (s, lab, vsc) => {
+    const to = lab.lab_time() + 1000e6, dt = lab.display_task;
+    while (lab.panels.at(-1)?.[1] !== 10 && lab.lab_time() < to) s.idle_slice(Math.min(to, lab.lab_time() + 50e6));
+    for (let k = 0; k < 12; k++) {
+      s.idle_slice(vsc.nextBoundary(TFT));
+      if (lab.panels.at(-1)?.[1] === 10 && lab.sim.u32(HIST_RUN) === 1 && lab.vsc.hist(TFT).state === 2 && dt?.waiting && !dt.vsync_waiting) return true;
+    }
+    return false;
+  };
   // The lab's DISPLAY cmd 2 OPEN of the EVF with a run on. Since the display switch under camapp 3 is the firmware's
   // own output change (2026-11-11, 4.3.10) LV no longer makes that open (X: the run ends on the open TFT, below);
   // the open is the one the lab's own switch makes (display.mjs open, camapp 1 and 2's SWITCH, where no histogram
@@ -293,7 +316,8 @@ export async function histEvfSession() {
   let pl = null;
   try {
     pl = player({}, 'auto');
-    const { lab, vsc, ch } = tools(pl);
+    const { s, lab, vsc, ch } = tools(pl);
+    if (!underRun(s, lab, vsc)) throw new Error('no run under way on the shooting screen within 1 s and six frames of the start');
     const run = lab.sim.u32(HIST_RUN), o0 = lab.sim.u32(OPENED), t0 = lab.lab_time();
     const { ends, posts, acked } = watchIsr(lab, vsc, ch);
     const runs0 = vsc.ch[TFT].histRuns;
@@ -305,7 +329,12 @@ export async function histEvfSession() {
     ok(ends.length === 1 && e.open === 0 && e.opened === OPEN_EVF && same(posts, [OPEN_TFT]) && acked.length === 1 && !(acked[0] & 0x100)
       && err && new RegExp(`firmware error log: ${h8(HIST_ERRLOG)} from \\S+ \\(disasm 0x501deccc\\)`).test(err.message),
       `the ISR's end branch as its code says: the channel's device not open (a2 ${h8(e?.open ?? 1)}, the opened word ${h8(e?.opened ?? 0)}), errlog ${h8(HIST_ERRLOG)}, the done callback posted with the channel's device bit (${posts.map(h8)}), INTST1 bit 8 acknowledged (INTST1 ${acked.map(h8)} at its return): ${err?.message.slice(0, 160)}`);
-    // the open's close of the TFT's channel came after it (DMAEN 0, INTEN1 0), and no run was on then
+    // the open's close of the TFT's channel came after it (DMAEN 0, INTEN1 0), and no run was on then. The CHANGE task
+    // makes the close (K-CHGTASK, docs/hle-gaps/4.1.md 4.1.54), below the lab task's priority, so after the open's
+    // step, in the lab time that follows it (the stand-in ran it inside the step until 2026-12-24)
+    const queued = lab.change_task.busy(), t1 = lab.lab_time();
+    while (lab.change_task.busy() && lab.lab_time() < t1 + 1000e6) s.idle_slice(lab.lab_time() + 50e6);
+    ok(queued && !lab.change_task.busy() && lab.change_task.taken.at(-1)?.cmd === 1, `the CHANGE task closes the TFT after the open's step (its message open then: ${queued}), in ${((lab.lab_time() - t1) / 1e6).toFixed(0)} ms`);
     ok(ch.w[R.DMAEN / 4] === 0 && ch.w[R.INTEN1 / 4] === 0 && lab.vsc.hist(TFT).state === 0 && vsc.ch[TFT].histRuns === runs0 + 1,
       `the open then closed the channel (DMAEN ${h8(ch.w[R.DMAEN / 4])}, INTEN1 ${h8(ch.w[R.INTEN1 / 4])}) with the unit idle (${lab.vsc.hist(TFT).state}) and no further run (${vsc.ch[TFT].histRuns - runs0})`);
   } catch (e) { bad.push(`evf: ${e.message.slice(0, 700)}`); }
@@ -316,7 +345,8 @@ export async function histEvfSession() {
   pl = null;
   try {
     pl = player({}, 'auto');
-    const { lab, vsc, ch } = tools(pl);
+    const { s, lab, vsc, ch } = tools(pl);
+    if (!underRun(s, lab, vsc)) throw new Error('no run under way on the shooting screen within 1 s and six frames of the start');
     const run = lab.sim.u32(HIST_RUN), o0 = lab.sim.u32(OPENED), e0 = lab.kernel.errors.length, stops = [];
     const { ends, posts, acked } = watchIsr(lab, vsc, ch);
     lab.observe(HIST_STOP, (l) => stops.push(l.lab_time()), 'test: the histogram\'s stop');
@@ -335,6 +365,7 @@ export async function histEvfSession() {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const which = process.argv[2] ?? 'all';
+  partNamed(which, ['all', 'live', 'info', 'evf']);
   let failed = 0;
   for (const [name, fn, title] of [['live', histLiveSession, 'the live histogram'], ['info', histInfoSession, 'playback\'s histogram'], ['evf', histEvfSession, 'the EVF switch under a run']]) {
     if (which !== 'all' && which !== name) continue;

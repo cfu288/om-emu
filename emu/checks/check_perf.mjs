@@ -34,20 +34,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { FIXTURES, ISA_VECTORS, ORIGINAL, labEnv, envMachine, formatMachine, loadImage, loadBlock, loadNand, createHash, runMain, readBytes } from './lib/env.mjs';
+import { fileURLToPath } from 'node:url';
+import { FIXTURES, ISA_VECTORS, labEnv, envMachine, formatMachine, loadImage, loadBlock, loadNand, loadRomTail, createHash, runMain } from './lib/env.mjs';
 import { parseArgs } from './lib/args.mjs';
-import { pred, fault } from './lib/pred.mjs';
+import { eq, fault } from './lib/eq.mjs';
 import { newRandom } from './lib/rngtape.mjs';
 import * as I from './lib/isa.mjs';
 import { Simulator, Stats, REGS } from '../src/lab/sim.mjs';
-import { HLE, callFrames, CALLER, MEMCPY, MEMSET, SAVED, SP as HSP, runtime, BASE, memset } from '../src/lab/hle.mjs';
+import { HLE, callFrames, CALLER, MEMCPY, MEMSET, SAVED, SP as HSP, runtime, BASE } from '../src/lab/hle.mjs';
 import * as IRQ from '../src/lab/irq.mjs';
 import { OUTPUT } from '../src/lab/display.mjs';
 import { RuntimeError, AssertionError, LabError } from '../src/lab/errors.mjs';
 import { deepEqual } from '../src/util/equal.mjs';
 import { show, asText } from '../src/util/show.mjs';
 import { pack, unpack, hexBytes, bytesHex } from '../src/util/bytes.mjs';
-import { playWorkload } from '../bin/playperf.mjs';
+import { playWorkload } from '../scenarios/play_workload.mjs';
+import { mainUrl } from '../host/ismain.mjs';
 
 const CODE = I.CODE, SP0 = I.SP0;
 const LOW_END = 0x40000;
@@ -67,9 +69,11 @@ const h = (s) => [...hexBytes(s.replaceAll(' ', ''))];
 class TimeoutError extends LabError {}
 // check_perf.simulator(): a Simulator with these machine options added to the run's. A continue runs in slices of
 // 1 M instructions and stops with TimeoutError past LOST_LIMIT (a mutant that loses the insn-limit would never stop).
+// --cpu-faults strict: P1 compares with the vectors' recorded faults, P4 and the analogs of P8 (an inline Bcc / Lcc
+// without the undefined-flag test) are about the faults (src/core/cpufaults.mjs; P10a's stub path pins it too)
 function simulator(machine, limit) {
   let used = 0;
-  const env = labEnv({ machine, slice: 1_000_000, onSlice() { used += 1_000_000; if (used > LOST_LIMIT) throw new TimeoutError('continue past the lost-limit budget'); } });
+  const env = labEnv({ cpuFaults: 'strict', machine, slice: 1_000_000, onSlice() { used += 1_000_000; if (used > LOST_LIMIT) throw new TimeoutError('continue past the lost-limit budget'); } });
   const sim = new Simulator(env, limit);
   const run = sim.run.bind(sim);
   sim.run = (...a) => { used = 0; return run(...a); };
@@ -122,16 +126,16 @@ function p1(machine = {}, cases = null) {
         if (brk !== null) {
           if (result.fault === 5 && result.pc === brk && result.insns === 2) result = { ...result, fault: 0 };
           else {
-            if (!pred(false)) problems.push(`#${c.id} ${c.form} code=${c.code}: stopped fault ${result.fault} pc 0x${x(result.pc)} insns ${result.insns}, want the BREAK at 0x${x(brk)} after 2`);
+            if (!eq(false, true)) problems.push(`#${c.id} ${c.form} code=${c.code}: stopped fault ${result.fault} pc 0x${x(result.pc)} insns ${result.insns}, want the BREAK at 0x${x(brk)} after 2`);
             continue;
           }
-        } else if (!pred(result.insns === 1)) {
+        } else if (!eq(result.insns, 1)) {
           problems.push(`#${c.id} ${c.form}: faulting case ran ${result.insns} instructions`);
           continue;
         }
       }
       const bad = I.compare(c, result, memory);
-      if (!pred(!bad.length)) problems.push(`#${c.id} ${c.form} code=${c.code}: ${bad.join('; ')}`);
+      if (!eq(bad.length, 0)) problems.push(`#${c.id} ${c.form} code=${c.code}: ${bad.join('; ')}`);
     }
   } finally { sim.close(); }
   return [problems, nCont];
@@ -692,7 +696,7 @@ function p10aCases() {
 }
 function p10Hle() {
   const stats = new Stats(createHash);
-  const env = labEnv({ beginSession: () => ({ stats, attach() {}, close(hle, closeSim) { closeSim(); } }) });
+  const env = labEnv({ cpuFaults: 'strict', beginSession: () => ({ stats, attach() {}, close(hle, closeSim) { closeSim(); } }) });   // its faulting stores: 0x50001000 is fault 2 only under strict (A-FLASHRAM)
   const hle = new HLE(env);
   hle.install_base_stubs();
   return [hle, stats];
@@ -751,30 +755,46 @@ function p10aPin() {
 // until PER_SCPU ran natively over the sub-CPU link (src/lab/scpulink.mjs): its start, whose reset pulse waits in two
 // loops of 250,000 passes (0x5005cef6, 0x5005cf03: 1.5 M instructions), and the four transactions (X); 127_561_187
 // until the store's module init ran before the DB init (H-STOREINIT, src/lab/menu.mjs): 3.5 M fewer (X), as the DB
-// init's reset then reaches the mode store's objects through their pointer words, not by a registry lookup per access (I)
-const FIXED_INSNS = 124_043_591;
-const CHECK_MENU = path.join(path.dirname(new URL(import.meta.url).pathname), 'check_menu.mjs');
+// init's reset then reaches the mode store's objects through their pointer words, not by a registry lookup per access (I);
+// 124_043_591 until the settings init chain ran whole in place of H-STOREINIT's store init alone (src/lab/menu.mjs
+// settings_chain, docs/hle-gaps/4.6.md 4.6.9): 18,016 more (X: OM_EMU_SETTINGS_CHAIN=0 gives that count);
+// 124_061_607 until interrupts were accepted at any instruction boundary by default (src/machine.mjs acceptAny,
+// 2026-12-02): 5,690 fewer, register digest 5603caba973cab31 (X: OM_MACHINE=acceptAny=0 gave that count and the
+// earlier digest 4b4fc460d0ef2f10); 124_055_917 until machine-owned time became createMachine's default (2026-12-03,
+// src/dev/sched.mjs): 296 more, register digest 57566c3022117bdf (X: OM_MACHINE=time=lab gives that count and the
+// earlier digest 5603caba973cab31), as the firmware's instructions now move lab time and the devices' events fall due
+// between the lab's doorbells; 124_056_213 until the lab task's calls and the idle dispatch started with a task's PSW
+// (H-TASKPSW, 1faf68e9, 2026-12-03): 6,030 more, register digest 28da68e2227d8211 (X: that commit's parent gives the
+// earlier count and digest), as the tasks those calls wake now take interrupts; 124_062_243 until the exposure
+// module's parameter init ran before the DB init (src/lab/menu.mjs, 2026-12-23): 11,785 more (X); 124_074_028 until the start
+// ran the damage recorder, the factory store's binding and the kept errors (src/lab/nvstate.mjs, 2026-12-28): 2,025,283
+// more (X: that change alone, on its own branch, gives this count)
+const FIXED_INSNS = 126_099_311;
+const CHECK_MENU = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check_menu.mjs');
+// why a child failed: what the spawn says (a timeout, an output too long), the signal, and the end of its output
+const childWhy = (p) => [p.error?.message, p.signal, (p.stderr || p.stdout || '').trim().slice(-1500)].filter(Boolean).join(': ');
 // check_menu --quick in a child with OM_STATS and OM_COMPOSITES, these machine options added to the run's:
-// [exit code, stdout without timings, stats, {session label: sha256 of its composite words}].
+// [exit code, stdout without timings, stats, {session label: sha256 of its composite words}, why it failed ('': it
+// did not)].
 function fixed_run(machine = {}) {
   const tmp = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'om-emu-perf-'));
   try {
     const stats = path.join(tmp, 'stats.json'), comps = path.join(tmp, 'composites.json');
     const env = { ...process.env, OM_STATS: stats, OM_COMPOSITES: comps, TMPDIR: tmp, OM_MACHINE: formatMachine({ ...envMachine(), ...machine }) };
-    delete env.OM_RNG_TAPE;                          // the parent's tape only: children are not taped
-    delete env.OM_PRED_REC; delete env.OM_PRED_MUT;
+    delete env.OM_RNG_TAPE;                          // the parent's tape and results only: children are not taped
+    delete env.OM_CHECK_RESULTS; delete env.OM_EQ_MUT;
     const p = spawnSync(process.execPath, [CHECK_MENU, '--quick'], { env, encoding: 'utf8', timeout: 1200 * 1000, maxBuffer: 1 << 26 });
     const data = fs.existsSync(stats) ? JSON.parse(fs.readFileSync(stats, 'utf8')) : {};
     const drawn = fs.existsSync(comps) ? JSON.parse(fs.readFileSync(comps, 'utf8')) : {};
-    return [p.status, (p.stdout ?? '').replace(/\d+(\.\d+)? s\b/g, 'T s'), data, drawn];
+    return [p.status, (p.stdout ?? '').replace(/\d+(\.\d+)? s\b/g, 'T s'), data, drawn, p.status === 0 ? '' : childWhy(p)];
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 function p6() {
   const problems = [], runs = new Map();
   for (const [name, machine] of [['default', {}], ['one-insn', { oneInsn: true }]]) {
-    const [rc, text, stats, drawn] = fixed_run(machine);
+    const [rc, text, stats, drawn, why] = fixed_run(machine);
     runs.set(name, [rc, text, stats.g_digest ?? null, stats.insns ?? null, drawn, stats]);
-    if (rc !== 0) problems.push(`${name}: check_menu --quick exit ${rc}`);
+    if (rc !== 0) problems.push(`${name}: check_menu --quick exit ${rc}${why ? `: ${why}` : ''}`);
     if (stats.insns !== FIXED_INSNS) problems.push(`${name}: ${stats.insns ?? null} instructions, want ${commas(FIXED_INSNS)}`);
     if (!Object.keys(drawn).length || !Object.values(drawn).every(Boolean)) problems.push(`${name}: sessions without a composite: ${show(drawn)}`);
   }
@@ -791,31 +811,31 @@ const P10B_SCRIPT = [['shoot 1 s lab', 'idle', 1000], ['MENU open', 'key', 'menu
 function playRun(stale = false) {
   const stats = new Stats(createHash);
   let lab = null;
-  const env = labEnv({ resBlock: loadBlock(), nand: loadNand(), ...(process.env.OM_SLICE ? { slice: Number(process.env.OM_SLICE) } : {}),
+  const env = labEnv({ resBlock: loadBlock(), nand: loadNand(), romTail: loadRomTail(), ...(process.env.OM_SLICE ? { slice: Number(process.env.OM_SLICE) } : {}),
     beginSession: () => ({ stats, attach(hle) { lab = hle; }, close(hle, closeSim) { closeSim(); } }) });
   const seen = new Set();
-  let pngs = 0, last = null;
+  let compared = 0, last = null;
   const problems = [];
   const check = (pl) => {
     if (!pl.frame || seen.has(pl.frame[3])) return;
     seen.add(pl.frame[3]);
     const hdr = lab.vsc.header();
-    const words = stale && last ? last : lab.sim.read(OUTPUT, 4 * hdr.width * hdr.height);
-    last = words;
-    pngs += 1;
+    const now = lab.sim.read(OUTPUT, 4 * hdr.width * hdr.height), words = stale && last ? last : now;
+    last = now;
+    compared += 1;
     if (createHash('sha256').update(words).digest('hex').slice(0, 16) !== pl.frame[3]) problems.push(`frame ${pl.frame[3]}: sha != sha256 of the VSC output words`);
   };
   const res = playWorkload(env, P10B_SCRIPT, { onPublish: check, detail: true });
   return { frames: res.frames, lab_ns: res.lab_ns, log: res.log, stub_hits: res.stub_hits, elapse_log: res.elapse_log, settle_log: res.settle_log,
     idle_events: res.idle_events, digest: res.digest, stats: [stats.g_count, stats.digest.copy().digest('hex'), stats.insns],
-    pngs_checked: pngs, png_problems: problems };
+    frames_compared: compared, frame_problems: problems };
 }
 function playChild(env) {
   const childEnv = { ...process.env, ...env };
-  delete childEnv.OM_RNG_TAPE;                     // the parent's tape only: children are not taped
-  const p = spawnSync(process.execPath, [new URL(import.meta.url).pathname, '--play-run', '--detail'], { env: childEnv, encoding: 'utf8', maxBuffer: 1 << 28 });
+  delete childEnv.OM_RNG_TAPE; delete childEnv.OM_CHECK_RESULTS;      // the parent's tape and results only
+  const p = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--play-run', '--detail'], { env: childEnv, encoding: 'utf8', maxBuffer: 1 << 28 });
   const lines = (p.stdout ?? '').split('\n').filter((l) => l.startsWith('{'));
-  if (p.status || !lines.length) throw new Error(`play workload child exit ${p.status}: ${(p.stderr || p.stdout || '').slice(-1500)}`);
+  if (p.status || !lines.length) throw new Error(`play workload child exit ${p.status}: ${childWhy(p)}`);
   return JSON.parse(lines.at(-1));
 }
 function p10b(stale = false) {
@@ -829,11 +849,11 @@ function p10b(stale = false) {
   const problems = [];
   for (const [name, r] of runs) {
     for (const k of keys) if (JSON.stringify(r[k]) !== JSON.stringify(ref[k])) problems.push(`${name}: ${k} differs from the default`);
-    problems.push(...r.png_problems.slice(0, 3));
-    if (!r.pngs_checked) problems.push(`${name}: no frame checked`);
+    problems.push(...r.frame_problems.slice(0, 3));
+    if (!r.frames_compared) problems.push(`${name}: no frame checked`);
   }
   const info = { frames: ref.frames.length, distinct: new Set(ref.frames).size, log: ref.log.length, lab_ms: Math.floor(ref.lab_ns / 1e6),
-    pngs: ref.pngs_checked, digest: ref.stats[1].slice(0, 16), g: ref.stats[0], insns: ref.stats[2] };
+    compared: ref.frames_compared, digest: ref.stats[1].slice(0, 16), g: ref.stats[0], insns: ref.stats[2] };
   return [problems, info];
 }
 
@@ -902,13 +922,13 @@ function main(argv) {
   const t0 = performance.now();
   let bad = 0;
   const report = (ok, text, problems = []) => {
-    ok = pred(ok, 2);
+    ok = eq(!!ok, true, 2);
     if (!ok) bad += 1;
     console.log(`[${ok ? 'ok' : 'FAIL'}] ${text}`);
     for (const p of problems.slice(0, 10)) console.log('      ' + p);
   };
   const cases = p1Cases();
-  // JS-only fault point (checks/lib/pred.mjs, for P1): the default P1 run with the interpreter's inline SUB/CMP
+  // JS-only fault point (checks/lib/eq.mjs, for P1): the default P1 run with the interpreter's inline SUB/CMP
   // carry mutant (mutant 1), an ISA flag fault in the machine
   let [probs, nCont] = p1(fault('p1-isa-flags') ? { mutant: 1 } : {}, cases);
   const cmpCases = cases.filter((c) => continuePlan(c)[0] && /^(cmp|sub|asl2)/.test(c.form));
@@ -943,7 +963,7 @@ function main(argv) {
   report(!probs.length, `P10a HLE builtins (PERF2): ${n} cases (memset and memcpy at 0, 1, 0x3ff, 0x401 and 3000 bytes, overlapping and unmapped copies, a call with undefined flags, a call site that is not a CALL, chains of 5 and 400 calls under limits that raise or return, doorbell and faulting CPU stores): == the pinned outcome (fixtures/perf-p10a.json) on memory, registers, hook log, stderr, result and register digest`, probs);
   let info;
   [probs, info] = p10b();
-  report(!probs.length, `P10b play workload (PERF2): default == one-insn == sliced (OM_SLICE=997) on ${info.frames} frames (${info.distinct} distinct, ${info.pngs} PNGs == png_bytes), ${info.lab_ms} ms lab time, a hook log of ${info.log}, stub_hits, idle / elapse / settle logs, register digest ${info.digest} (${info.g} reads, ${info.insns} instructions)`, probs);
+  report(!probs.length, `P10b play workload (PERF2): default == one-insn == sliced (OM_SLICE=997) on ${info.frames} frames (${info.distinct} distinct, ${info.compared} == the sha256 of the VSC output words), ${info.lab_ms} ms lab time, a hook log of ${info.log}, stub_hits, idle / elapse / settle logs, register digest ${info.digest} (${info.g} reads, ${info.insns} instructions)`, probs);
   const c10 = p10c();
   const missed10 = c10.filter(([, , , k]) => !k).map(([w, g, r]) => `${w}: ${r}`);
   report(!missed10.length, 'P10c negative controls (the JS stub path), each detected: ' + c10.map(([w, g, r]) => `${w} -> ${g} ${r}`).join('; '), missed10);
@@ -952,6 +972,6 @@ function main(argv) {
 }
 
 // test_checks.mjs NC-P1 runs P1's guard on a patched copy
-export { p1, p1Cases, continuePlan, p10a, p10aPin, p5, p5Pin };
+export { p1, p1Cases, continuePlan, p10a, p10aPin, p5, p5Pin, p6 };
 
-if (import.meta.url === `file://${process.argv[1]}`) runMain('check_perf.mjs', main);
+if (import.meta.url === mainUrl()) runMain('check_perf.mjs', main);

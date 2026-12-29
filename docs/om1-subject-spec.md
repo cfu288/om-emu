@@ -13,7 +13,8 @@
 > reports them; LAF then fills the frame table's inputs natively. Its third part (section 5.5): DISP_FRAME draws the
 > frame table MDET's own code writes, with the aspect pair LAF derives from the offer and MDET's UP_FACE; S-SUBJECT no
 > longer writes on E143, and the frame mode's subject bit (S-TAKEFRAME) is the one stand-in left at the display seam.
-> The double DISP_FRAME turn of 5.3 is explained there.
+> The double DISP_FRAME turn of 5.3 is explained there. (Later: on TAKE's native route, the default now, TAKE sets that
+> bit itself; U10.)
 >
 > Update (2026-11-07, later): several subjects and parts run through MDET natively (section 5.6): S-SCENE's race preset
 > has two motorcycles, each with its helmet as a part; S-DML writes each body and each helmet; MDET's own combination
@@ -36,6 +37,8 @@
 > (H-MDETINIT); LAF's start runs PDT's and TRC's tasks natively and opens both drivers; the firmware's drivers run on
 > the model. The cycle itself is not reached: LAF's parameters and the chase requests are built from TAKE_MOV's EMS1
 > state, which the lab does not have, so the end frame, `0xa337f082` and the main and part frames stay out (U9).
+> (Since 2026-12-27 the cycle runs while subject detection is on with the scene's live view, `--lv-frames auto`, and
+> the main and part frames are drawn; hle-gaps/4.4.md 4.4.24, U9.)
 >
 > Update (2026-11-08, later still): section 5.9. U11 is read: take_mov's LAF mode bits are TAKE's tracking sources (the
 > AF library's tracking, FACE's, and MDET's own LAF tracking status, bit 0x10), handed over at TAKE's live-view start
@@ -43,7 +46,9 @@
 > it on (in a test; a session leaves it in TAKE's queue), it starts LAF's PDT / TRC side through TAKE_MOV's start and
 > ends it at the fall, natively. EMS1 at `0x9bd80000` is the front end's five-area motion and statistics engine; its
 > driver is read (2.4) and runs on a register model (S-EMS1). The chase cycle stops before EMS1: take_mov's per-frame
-> run comes from TAKE_MOV's frame events, which the image pipeline's live-view sequencer delivers (U12).
+> run comes from TAKE_MOV's frame events, which the image pipeline's live-view sequencer delivers (U12). (Later: on
+> TAKE's native route, the default now, TAKE takes message 81 in a session, 5.3; with `--lv-frames on` EMS1 and the
+> cycle run, U9.)
 
 # OM-1 subject detection
 
@@ -114,7 +119,7 @@ with the AF library's unit `0x9bf00000` (`0x5095769d`), not with detection.
   power-down `0x507f6949` mirrors it (`0x9c181400 / 410 / 404 / 414 = 1`, `0x9c181428 / 42c = 7`, clock 50 off,
   `0x9c180000 = 3`). The `0x9c1814xx` writes look like SRAM power / retention controls (I). No string names this
   driver; the name comes from the clock, and from the MDET_DL code that calls it (below). The fwmap label of
-  gap@0x507f66d5, "DISP_SYNC device driver: 0x9c180000", is wrong for this part: the DISP_SYNC functions end at
+  gap@0x507f66d5 called all of it DISP_SYNC's until 2026-12-27: the DISP_SYNC functions end at
   `0x507f68a5`, and the DML driver is `0x507f68a8..0x507f906b` (section 6).
 - **Init (D).** `0x507f68a8` attaches IRQ 285 at level 5 with handler `0x507f6abd` through `0x50053f76` (attach on the
   calling core, `(0x8050)`), then powers the unit up and down. It is called through `0x507f906b` from the display init
@@ -133,9 +138,9 @@ with the AF library's unit `0x9bf00000` (`0x5095769d`), not with detection.
   gate, sets `+0x000 = 2` and calls the stored callback with 0. MDET's event `DL_CPU3_DML_COMPLETE` (names at
   `0x509c657f`) is the result (I).
 - **Register map (D, from the constants the driver uses: 971 distinct addresses).** `+0x000..+0x248` control (136
-  registers); thirteen blocks of the same shape at `+0x400 + 0x100 n`, n = 0..12 (53 registers each, `+0x00..+0xd8`,
-  56 in the last); `+0x1100..+0x12bc` (112); `+0x1400..+0x142c` (12, the power writes above); `+0x1a08..+0x1aac` (19).
-  What the thirteen blocks are (layers, DMA channels, tensor descriptors) is ?.
+  registers); thirteen blocks of the same shape at `+0x400 + 0x100 n`, n = 0..12 (53 registers each, `+0x00..+0xd8`, 56
+  in the last); `+0x1100..+0x12bc` (112); `+0x1400..+0x142c` (12, the power writes above); `+0x1a08..+0x1aac` (19). The
+  thirteen blocks are stage descriptors, nine used (hle-gaps/4.6.md 4.6.42).
 - **Code size.** The fwmap static pass finds only 88 instructions in 4 functions in `0x507f68a8..0x507f906b`; a linear
   disassembly finds about 2,150, mostly the eight writers (X). The writers are reached by plain calls from the start,
   so the static pass's miss is its own (I).
@@ -144,10 +149,10 @@ with the AF library's unit `0x9bf00000` (`0x5095769d`), not with detection.
   `dml_start` (614), which calls `learning_data_select` `0x5080cbe9` (615), `dml_set_control_reg` `0x5080ccbe` (616),
   `dml_set_sp_reg` `0x5080dd8b` (617), `dml_set_sp_reg_norm` `0x5080e182` (618) and `dml_set_common_reg` `0x5080e2cc`
   (619: one function of 5,413 instructions, 3,737 of them `mov`s and 660 calls, the fwmap's "subject-detection network
-  evaluation" guess; it fills register images, I), stores the output buffer's address `0xb64f5c80` in MDET's
-  global `0x62f404e0` (beside `0x62f404da` and `0x62f404e4`; section 5.2), and starts the engine through `0x507f9099`
-  -> `0x500503d4` -> `0x507f69cb` (`0x5080cb91`). The rest of the names (`dml_open` .. `change_parts_data`) are placed
-  in section 5.2. Whether one start runs the whole network or one part of it, and what "study" configures, are ?.
+  evaluation" guess; it fills register images, I), stores the output buffer's address `0xb64f5c80` in MDET's global
+  `0x62f404e0` (beside `0x62f404da` and `0x62f404e4`; section 5.2), and starts the engine through `0x507f9099` ->
+  `0x500503d4` -> `0x507f69cb` (`0x5080cb91`). The rest of the names (`dml_open` .. `change_parts_data`) are placed in
+  section 5.2. One start runs the whole network; "study" is the weights and biases (hle-gaps/4.6.md 4.6.42).
 
 ### 2.2 PDT and TRC (`0x9be00000`)
 
@@ -193,16 +198,18 @@ with the AF library's unit `0x9bf00000` (`0x5095769d`), not with detection.
 - Two engines with one register shape (D): `0x99600000` (`0x505201bc..0x505202ed`: inputs at `+0x010..+0x040`,
   parameters at `+0x4004..+0x40c8`, start `+0x004` / `+0x00c`, a result address read at `+0x02c`) and `0x99a00000`
   (`0x50524fcf..0x505250d2`, the FACE OS layer with the FACE_PT queue: `+0x010..+0x040`, `+0x4004..+0x4020`, start
-  `+0x004`). IRQ 287 is attached at `0x50524c61`, 286 at `0x50524d02`, both on CPU 3 (D); which IRQ belongs to which
-  engine is ?. The first engine is the detector and the second the FACE_PT stage (I from the queue names FACE_FD /
-  FACE_PT, `0x506b5fca..`).
+  `+0x004`). IRQ 287 is attached at `0x50524c61`, 286 at `0x50524d02`, both on CPU 3 (D); 287 is the first engine's and
+  286 the second's (their handlers' acknowledges `0x50520e7b`, `0x5052548f`; hle-gaps 4.6.30). The first engine is the
+  detector and the second the FACE_PT stage (I from the queue names FACE_FD / FACE_PT, `0x506b5fca..`). Since 2026-12-27
+  both are modelled at their registers, with the scene's faces as their results (hle-gaps/4.6.md 4.6.37, S-FACEENG).
 - The dictionary is resource `0x800b` (section 3.4). The results MDET reads per face (D, the print at
   `0x50807b01..0x50807bcb`): validity, centre x / y, size, angle, confidence, pose; both eyes' centre and size, the
   gaze direction and the main eye.
 - **E146 / E147 (X, D, I).** No constant of either face engine occurs in their main blocks (byte counts of
   `0x99600040`, `0x99a00040`: 0, against 1 on E143); there is no `0x800b`-shaped region in their `0106` blocks; their
   strings name `mdet_dl_detect_face`, `mdet_dl_face_get_data`, `mdet_dl_face_get_pt_data` and a request
-  `FACE_STILL_START`. So on the Mark II and the OM-3 faces and eyes come from the DML network (I).
+  `FACE_STILL_START`. So on the Mark II and the OM-3 faces and eyes come from the DML network, at its kind HUMAN: class
+  2 the faces, class 1 the eyes (D, hle-gaps/4.6.md 4.6.37).
 
 ### 2.4 EMS1 (`0x9bd80000`)
 
@@ -217,7 +224,7 @@ The camera front end's five-area motion and statistics engine (5.9; the name fro
 | `+0x004` | status, written back by the handler (write 1 to clear, I): bit 5k + 4 channel k done (the handler's 0x01084210), bits 26..30 the channels' errors (`+0x010` 1 then), bit 25 the pause (the handler stops without a callback); bits 5k..5k+3 the blocks (I, the names EMS1_DRV_INTk_BL1..4) |
 | `+0x008` | the start word (`0x501a5cbd`): per run channel k bit 5k + 4, the field `(ae_2 >> 4) & 7` at bits 5k..5k+2, bit 26 + k; bit 25 always; 0 at the handler's stop |
 | `+0x014`, `+0x01c` | control1 and control3 (the job's `+8`, `+12`); `+0x014`'s bits 0..9 read back by the channel path (`0x501a66ec`) |
-| `+0x018` | the block trigger (`0x501a5de9`: four bits per channel from the kick's argument, its five-bit fields) |
+| `+0x018` | the block trigger (`0x501a5de9`: four bits per channel from the kick's argument, its five-bit fields); a channel has as many blocks as its start field says (I); taken by S-EMS1 for a running channel since hle-gaps/4.2.md 4.2.21 |
 | `+0x020` | a per-channel bit word, set and cleared around MDET's frame-vector read (`0x501a8ba5`, `0x501a8bec`) |
 | `+0x0d4..+0x2a8` | the common parameters (`0x501a5ec9`, the job's `+16..+0x128`: cb1_5 .. cb1_89, dma1_16, dma1_17) |
 | `+0x040 + 0x400 k` .. `+0x308 + 0x400 k` | area channel k < 5: 65 registers (66 from channel 1), the job's `+0x14c + 0x10c k` record: ae_1..5, pos_1..20, cb_1, cb_4, cb_15, cb_44, cb1_65 or cb_65 / cb_66, cb_90, dma_1..5, 8, 9, 11..15 (dma_1..4, 8, 9 as `address >> 6 << 2`), cor_1..11, st_1..11 |
@@ -240,10 +247,10 @@ per slot at `0x502839d4`); `0x501a921f(group, item, dest, ...)` maps group `0x80
 
 | Group | Slot (E143 region) | Reader | Content |
 |---|---|---|---|
-| `0x8006` | 5 (`0xd00000`, 1 item of 2 MiB) | `0x5101cd90`, `0x518bca06` | ? |
+| `0x8006` | 5 (`0xd00000`, 1 item of 2 MiB) | `0x5101cd90`, `0x518bca06` | C3D's sprite atlases: raw 32-bit pixels, bytes alpha, B, G, R, rows bottom first (hle-gaps 4.2.19) |
 | `0x8007` | 6 (18 items) | DSP service `0x50426241..` | DSP code (I) |
 | `0x800b` | 7 (2 items) | FACE `0x505171d3`, `0x505171fa` | the face dictionary |
-| `0x800d` | 8 (1 item) | `0x503f8cdb`, `0x519ed2af` | ? |
+| `0x800d` | 8 (1 item) | `0x503f8cdb`, `0x519ed2af` | the settings' names and their values' names, for the settings text (`hle-gaps/4.7.md` 4.7.67); 7 on E146 and E147 |
 | `0x800e` | 9 | `0x5003b85c..` | the A53 bundle (consistent with `docs/a53-spec.md` §2: its items start at `0x29807e0`) |
 | `0x800f` | 11 (5 items) | `learning_data_load` `0x5080ca1c` | the subject networks |
 
@@ -262,15 +269,15 @@ per slot at `0x502839d4`); `0x501a921f(group, item, dest, ...)` maps group `0x80
 ### 3.3 What an item looks like (X, D; nothing extracted)
 
 - No header or magic: the first bytes are already data (D).
-- The first `0x2000` bytes are 256 rows of 32 bytes, each one 8-byte group repeated four times; a group is three
-  16-bit values and a zero 16-bit word (D: byte pattern). A first layer over three input planes padded to four, laid
-  out for a four-lane engine, would look like this (I).
-- From `0x3000` to about `0x880000` the bytes have 6.0-6.8 bits of entropy per byte with 5-18% zero bytes, rising
-  toward the end (X, per-256 KiB statistics); that fits 8-bit quantised weights better than 16-bit or float data (I).
+- The first `0x2400` bytes are the first stage's weights, int16: 16 outputs, 9 taps, three inputs padded to 16
+  (hle-gaps/4.6.md 4.6.42). In the bytes each 8-byte group, three values and a zero, is repeated four times (D: byte
+  pattern).
+- From `0x3000` to about `0x880000` the bytes have 6.0-6.8 bits of entropy per byte with 5-18% zero bytes, rising toward
+  the end (X, per-256 KiB statistics); they are 16-bit weights all the same (hle-gaps/4.6.md 4.6.42).
 - The last `0x3a000` bytes mix repeated-group rows (about 22% of rows) with other data, and the item ends in zero
   padding (X).
-- So the layer schedule (shapes, strides, activations, the order of the passes) is not in the item. It is either in
-  the register images MDET_DL builds (section 2.1) or in tables the builders read (I); decoding it is open (U3).
+- So the layer schedule (shapes, strides, activations, the order of the passes) is not in the item. It is in the
+  register images MDET_DL builds (section 2.1; hle-gaps/4.6.md 4.6.42).
 
 ### 3.4 The face dictionary (`0x800b`, E143)
 
@@ -290,6 +297,9 @@ Region 7: two items, 107,008 bytes at flash `0x48140400` and 57,856 bytes at `0x
 
 The OM-1's subject networks did not change from E143 v1.9 to E146 v1.3 and E147 v1.1 (X); the face dictionary is the
 same file from the E-M1X to the OM-5 (X).
+
+MDET's code around them did change: six kinds, subject records with three parts, 24-byte frame-table records and a
+112-byte offer (`hle-gaps/4.6.md` 4.6.31, with the addresses). The addresses and layouts of sections 4 and 5 are E143's.
 
 ## 4. The interface to the rest of the camera
 
@@ -353,32 +363,33 @@ the lens driver (`0x50817e11` from `0x5013f077`) and the init chain `0x501e94a5`
 
 | Seam | Where | Needs | Stand-in |
 |---|---|---|---|
-| S1 display | DISP_FRAME's inputs: MDET's frame table + UP_FACE, UP_LOCKON | what exists now (S-DISPFRAME runs DISP_FRAME on the lab CPU) | synthetic frames from the scene: S-SUBJECT (5.1); on E143 MDET's own table since 5.5, TAKE's subject bit S-TAKEFRAME's |
+| S1 display | DISP_FRAME's inputs: MDET's frame table + UP_FACE, UP_LOCKON | what exists now (S-DISPFRAME runs DISP_FRAME on the lab CPU) | synthetic frames from the scene: S-SUBJECT (5.1); on E143, E146 and E147 MDET's own table (5.5), and TAKE's subject bit set by TAKE itself on its native route (the default), by S-TAKEFRAME on the stand-in route (U10) |
 | S2 MDET result | `mdet_laf_*` getters FCS calls; the subject record (4.3) | native FCS (AF module) | S-SUBJECT returns scene-derived records; the AF target record and LAF's FCS info record from three AF library init steps (H-FCSAF, 5.7) |
 | S3 DML device | `0x9c180000`, IRQ 285, the output buffer | CPU 3 natively; the `0x800f` read path; the output head layout | S-DML: on start, write heads that decode to the scene's boxes (its register file since 2026-11-07, 5.3; the scene's boxes as its records, 5.4; several subjects and their parts, 5.6) |
 | S4 the network | the engine's arithmetic | layer schedule, numerics | a reproduced DML (5, step D) |
-| S5 PDT / TRC device | `0x9be00000`, IRQs 279 / 278 on CPU 3, the result registers | CPU 3's PDT and TRC tasks; the TRC passes' result layouts | S-PDT: the register file, starts that complete after A-PDT-1, results from the lab's words (none yet) (5.8) |
-| S6 take_mov's LAF requests | mdet_laf_start, mdet_laf_mode_change's 296-byte parameters, mdet_laf_chase_object's 272-byte request per frame | TAKE's message 81 (served in a test, 5.9: take_mov's LAF mode, TAKE_MOV's start and LAF's end natively); TAKE_MOV's frame events from the live-view sequencer (U12) for the per-frame EMS1 run and the requests | none: not made in a session (5.8, 5.9) |
-| S7 EMS1 device | `0x9bd80000`, IRQ 276 on CPU 0, the result RAMs, the DMA outputs | CPU 0's EMS1 driver (runs natively); the outputs' layout and the engine's computation | S-EMS1: the register file, starts that complete after A-EMS1-1, results 0, no outputs (5.9) |
+| S5 PDT / TRC device | `0x9be00000`, IRQs 279 / 278 on CPU 3, the result registers | CPU 3's PDT and TRC tasks; the TRC passes' result layouts | S-PDT: the register file, starts that complete after A-PDT-1, results from the lab's words (TRC's: S-TRCRESULT, hle-gaps/4.4.md 4.4.23; none for PDT) (5.8) |
+| S6 take_mov's LAF requests | mdet_laf_start, mdet_laf_mode_change's 296-byte parameters, mdet_laf_chase_object's 272-byte request per frame | TAKE's message 81 (served in a test, 5.9: take_mov's LAF mode, TAKE_MOV's start and LAF's end natively; taken by TAKE itself on its native route, 5.3); TAKE_MOV's frame events from the live-view sequencer (U12) for the per-frame EMS1 run and the requests | take_mov makes them natively while subject detection is on with the scene's live view, or with `--lv-frames on` (hle-gaps/4.2.md 4.2.21, 4.4.md 4.4.24); none otherwise |
+| S7 EMS1 device | `0x9bd80000`, IRQ 276 on CPU 0, the result RAMs, the DMA outputs | CPU 0's EMS1 driver (runs natively); the outputs' layout and the engine's computation | S-EMS1: the register file, starts that complete after A-EMS1-1, results 0, no outputs (5.9) but LAF's areas' summaries: S-EMSMOTION (hle-gaps/4.4.md 4.4.23) |
 
 ## 5. Feasibility and plan (I)
 
 | Step | Content | Depends on | Size | Retires / adds |
 |---|---|---|---|---|
 | A | S-SUBJECT at seam S1: S-SCENE's layers report screen boxes (the rider, the ball) with a kind; when the camera's subject-detection setting is on, write MDET's frame table and post UP_FACE (and UP_LOCKON for the tracked one) so DISP_FRAME draws subject frames natively, as S-AFOSD does for the AF frame | static: the frame table's record layout and how DISP_FRAME reads it (U1); the setting's property and its value per kind (U2) | about 1 week; done 2026-10-27 (5.1: UP_FACE only, UP_LOCKON is the AF module's) | adds S-SUBJECT; nothing retires |
-| B | S-SUBJECT moves to seam S2: the subject records answered to the AF module, which then chooses the AF point and uploads frames itself | native AF module (hle-gaps 4.4: TakeReady, CPU 1 and 3; months) | 2-3 weeks after that | S-AFOSD's frame part and step A's display writes |
+| B | S-SUBJECT moves to seam S2: the subject records answered to the AF module, which then chooses the AF point and uploads frames itself | native AF module (hle-gaps/4.4.md 4.4: TakeReady, CPU 1 and 3; months) | 2-3 weeks after that | S-AFOSD's frame part and step A's display writes |
 | C | MDET natively on CPU 3 with S-DML: a register-file model at `0x9c180000` (start `+0x010`, status `+0x004` bit 14 W1C, IRQ 285, the gates and clock 50), the `0x800f` load through the flash-read path, and on each start output heads synthesised so that MDET's own `get_dml_result` / `judge_dml_result` / stabilisation produce the scene's boxes | ROADMAP HLE step 4 (CPU 3); a flash read model or a resource reader at `0x501a921f`; the output head layout read from the post-processing code (U4); PDT / TRC and, on E143, the face engines as models or stand-ins | 4-6 weeks after CPU 3; part 1 (MDET_DL native at single call sites, S-DML with an empty output, the load stubbed), part 2 (S-DML's records from the scene) and part 3 (the frames from MDET's table) done 2026-11-07 (5.3, 5.4, 5.5); several subjects and parts the same day (5.6); the trap fixed, the AF area from the AF target and MDET_CALC_MAIN native on the firmware's posts 2026-11-08 (5.7); the chase cycle read, S-PDT, H-MDETINIT and LAF's start on PDT / TRC native the same day (5.8); U11 read, S-EMS1, take_mov's LAF mode and LAF's start and end from TAKE's message 81 natively in a test (5.9); the main and part records wait for TAKE_MOV's frame events (U9, U12) | S-SUBJECT retires (on E143 in part 3, 5.5); adds S-DML, S-PDT, S-EMS1 (and S-FACE on E143) |
-| D | A reproduced DML: run the real network on the frame | the layer schedule from the register builders (U3); the engine's arithmetic (U5); a reference to check against | months; bit-exactness ? | S-DML's synthetic heads |
+| D | A reproduced DML: run the real network on the frame | read and run as `--dml net` (hle-gaps/4.6.md 4.6.42); a reference to check against | done as an option; bit-exactness ? | S-DML's synthetic heads |
 
 Notes on D, against the e7-bird-network work: there the model resource carried its own command stream, and the
 accelerator's numerics were fitted to outputs captured on a real camera. Here the item carries only parameters; the
-schedule must be recovered from the register-image builders (`dml_set_common_reg` alone is 5,413 instructions, section 2.1), and the engine's
-rounding, accumulation and activations are unknown. Without an OM-1 to capture DML outputs, a float approximation
-could at best give plausible boxes, never a checked equivalence. The weights stay in the user's firmware file: an
-emulator would read them at run time like the rest of the image, and none enter the repository.
+schedule is in the registers, and the arithmetic was found by what the network then finds (hle-gaps/4.6.md 4.6.42). It
+is not checked against a camera: without an OM-1 to capture DML outputs there is no checked equivalence. The weights
+stay in the user's firmware file: an emulator would read them at run time like the rest of the image, and none enter the
+repository.
 
-Risks: the DML window `0x95xxxxxx` and the feature-map area `0x94a12a00` (section 5.2) may need memory the lab does
-not map (U6); which core owns IRQ 285 (2.1); each kind change reloads 9.4 MB, which matters for the time model only.
+Risks: the feature-map area `0x94a12a00` (section 5.2) needs memory the lab does not map (U6; the learning data's
+`0x9511ca00` has it since hle-gaps/4.3.md 4.3.99); which core owns IRQ 285 (2.1); each kind change reloads 9.4 MB, which
+matters for the time model only.
 
 ### 5.1 Step A: the frame table, the setting and S-SUBJECT (2026-10-27)
 
@@ -434,16 +445,17 @@ TAKE reads it through the property read `0x500417da(0x1e71, 0, 0)` (`0x5039ac9b`
 its context +206 and hands it to take_mov (`0x503a4882` stores `0x62a411a3`), whose `0x503a48ac` calls
 `mdet_dl_change_mode` when MDET runs and the kind changes from one kind to another; the values are MDET's kinds
 (`0x50338100`): 0 OFF, 1 MOTOR_SPORTS, 2 AIRPLANE, 3 TRAIN, 4 BIRD, 5 ANIMAL. X: at 1 the shooting screen shows its
-motorsport icon. How `mdet_dl_start` gets the first kind (TAKE_MOV `0x506da276`) is not read.
+motorsport icon. `mdet_dl_start` gets the first kind from that byte too: TAKE_MOV's start (`0x506da276`) loads
+`0x62a411a3` and calls it at `0x506da35c` (D, 5.9).
 
 **The frame mode (D, I).** The subject frames' bit 1 is TAKE's request 1 (`0x5039f583`). TAKE's live-view request
 `0x506d8dea` sets it unless one of its conditions clears it (`0x506d8e8f..0x506d8f3b`, among them the AF module's
 answer through `0x506eab07` and fields of TAKE's records), adds request 2 (lockon) when the AF module's answer through
-`0x506eac4f` has bit 0 and request 4 (AF frames) with its bit 1. The lab's S-TAKEFRAME sets mode 4 (shutter spec
-section 7 item 50, I); without bit 1 no subject frame is drawn (X).
+`0x506eac4f` has bit 0 and request 4 (AF frames) with its bit 1. On the stand-in route the lab's S-TAKEFRAME sets mode 4
+(shutter spec section 7 item 50, I); without bit 1 no subject frame is drawn (X).
 
-**UP_LOCKON (D).** take_mov's `0x503a4d99` posts it with the record MDET's `0x5082e2c0` fills (halfwords +4, +6,
-+12, +14 and the byte +10, a state), when its record's +24 is 1 and the AF module's answer through `0x506eac4f` has
+**UP_LOCKON (D).** take_mov's `0x503a4d99` posts it with the record MDET's `0x5082e2c0` fills (halfwords +0, +2,
++8, +10 and the byte +6, a state 0 to 2), when its record's +24 is 1 and the AF module's answer through `0x506eac4f` has
 bit 0; draw_lockon (`0x5100d7e7`) draws one frame whose colours follow the state (1: 3 and 6, 2: 5 and 7, other: 0
 and 1; 0: none). So the tracked subject's frame is the AF module's request (step B); step A does not post it.
 
@@ -461,15 +473,15 @@ UP_FACE and takes the bit away. Labels: the record layout, the getter's conditio
 the setting are D; the scene's subjects and their class are the harness's; list records rather than a main record, the
 mode bit's timing and MDET's aspect pair are I.
 
-Evidence (X, E143): on the TFT the firmware draws a grey 2-pixel frame on the rider (4:3: MDET box `204, 203, 436,
-447`, drawn at x 306..596); with the rider moving at 3 m/s the frame moves with it frame step by frame step, clipped
-at the 4:3 area's edge; at 16:9 and 3:4 the frame follows the letterbox's clip; on the EVF it lands on the rider too
-(the plane drawn at twice its size); at BIRD or OFF there is none; S1 adds S-AFOSD's green AF frame beside it.
-`emu/test/test_subject.mjs`: the subject box against the pixels S-SCENE renders, the transform taken back and forward,
-and in play the drawn frame's four edges on the rider's panel box (at least 70% of each; the GUI's exposure scale
-covers part of the bottom edge), absent at OFF and BIRD, moving with the rider, and a `--replay` ending on the same
-frame. Without the mode bit, or with an aspect pair of another code, the same session draws nothing (X, the controls
-run by hand).
+Evidence (X, E143): on the TFT the firmware draws a grey 2-pixel frame on the rider (4:3: MDET box `204, 203, 436, 447`,
+drawn at x 306..596); with the rider moving at 3 m/s the frame moves with it frame step by frame step, clipped at the
+4:3 area's edge; at 16:9 and 3:4 the frame follows the letterbox's clip; on the EVF it lands on the rider too (the plane
+drawn at twice its size); at BIRD or OFF there is none; S1 adds the green AF frame beside it (S-AFOSD's; with `--take
+native` the AF library's own, hle-gaps/4.4.md 4.4.19). `emu/test/test_subject.mjs`: the subject box against the pixels
+S-SCENE renders, the transform taken back and forward, and in play the drawn frame's four edges on the rider's panel box
+(at least 70% of each; the GUI's exposure scale covers part of the bottom edge), absent at OFF and BIRD, moving with the
+rider, and a `--replay` ending on the same frame. Without the mode bit, or with an aspect pair of another code, the same
+session draws nothing (X, the controls run by hand).
 
 ### 5.2 U4: the output heads (2026-11-07)
 
@@ -516,22 +528,23 @@ paired with w / h as centre +- size / 2 in calc_intersect `0x5081661b` and in th
 descriptors; nine are used, each with an input and an output in a work area at `0x94a12a00` (`_work`: obj +
 `0x094a12a0`, `0x5080dc81`), weights at item +0, +0x2400, +0x4800, +0xd800, +0x31800, +0xc1800, +0x1e1800, +0x421800,
 +0x8a1800 and per-stage parameters at item +0x8f1800..+0x8f2680 (`_study`: obj + `0x09511ca0`, the learning data at
-`0x9511ca00`), the output of one being the input of the next (a lead for U3). The head stage takes stage 8's output
-(`0x9c181104` = `0x94e7b600`, strides `0x9c181108` / `0x9c18110c`), writes the records (`0x9c181118`, `0x9c18111c`), and
-is configured by dml_set_sp_reg and the kind block: `0x9c1811c4` = `(480 << 16) | 640`, the 20 per-kind "bias" words at
-`0x9c1811c8..0x9c181214` (dml_set_sp_reg `0x5080df6c..0x5080e12d`: ten widths then ten heights in Q16, I; items 0, 1,
-2 and 4 share one block, BIRD has its own; the heights are scaled by 360 / 480 and 340 / 480 for aspects 1 and 2), and
-three breakpoint / slope tables at `0x9c181120..0x9c1812bc` whose slopes rise and fall symmetrically (0xae, 0x1334,
-0x617c, 0x1334, 0xae), the shape of a piecewise-linear sigmoid (I). `0x9c181100` = 0x14, `0x9c181110` = 0xa and
-`0x9c181114` = 0x08ca000f are ?.
+`0x9511ca00`), the output of one being the input of the next. The head stage takes stage 8's output (`0x9c181104` =
+`0x94e7b600`, strides `0x9c181108` / `0x9c18110c`), writes the records (`0x9c181118`, `0x9c18111c`), and is configured
+by dml_set_sp_reg and the kind block: `0x9c1811c4` = `(480 << 16) | 640`, the 20 per-kind "bias" words at
+`0x9c1811c8..0x9c181214` (dml_set_sp_reg `0x5080df6c..0x5080e12d`: ten widths then ten heights, Q9 pixels of the frame;
+items 0, 1, 2 and 4 share one block, BIRD has its own; the heights are scaled by 360 / 480 and 340 / 480 for aspects 1
+and 2), and a sigmoid and an exponential, each twice (places and scores), as breakpoint / slope tables at
+`0x9c181120..0x9c1812bc`. `0x9c181100` = 20 classes, `0x9c181110` = 10 anchors, `0x9c181114` the 15 x 15 cells
+(hle-gaps/4.6.md 4.6.42).
 
 **Aspects (D).** get_index_yc_aspect wants a 640-wide YC and gives 0, 1, 2 for heights 480, 360, 340, else 3
 (`0x508125ad..0x5081262c`); dml_set_sp_reg returns early on 3. The resize words (`0x9c180074..`, `0x9c180100..`) give
-640 x 480, 640 x 360, 640 x 340 with a vertical factor 0x1000, 0xc00, 0xb55 (I: the input stretched into a 480-row
-frame). The record layout is the same for every aspect. In movie mode (the offered record's byte +25, which
-calc_disp_area_lv `0x508131c5` reads as the movie flag, I) get_dml_result remaps `cy' = (cy - 240) * 360 / 480 + 240`
-for aspect 1 and `* 340 / 480` otherwise (`0x508122d5..0x50812308`), and leaves h alone: the engine's cy is in the
-480-row frame, its h already letterboxed (I, with the scaled anchor heights). Movie shapes are 16:9 and 17:9 (I).
+640 x 480, 640 x 360, 640 x 340 with a vertical factor 0x1000, 0xc00, 0xb55 (the picture is squeezed to 480 x 480). The
+record layout is the same for every aspect. In movie mode (the offered record's byte +25, which calc_disp_area_lv
+`0x508131c5` reads as the movie flag, I) get_dml_result remaps `cy' = (cy - 240) * 360 / 480 + 240` for aspect 1 and `*
+340 / 480` otherwise (`0x508122d5..0x50812308`), and leaves h alone: the engine's cy is in the 480-row frame, its h
+already letterboxed (I, with the scaled anchor heights). TAKE_MOV's drive modes give 640 x 360 and 640 x 340
+(hle-gaps/4.6.md 4.6.42).
 
 **Completion (D).** dl_init_boot copies the request `0xa3375c78` from ROM `0x609e9bf8` (`0x5080b2e0`): seven image
 pointers, slot 7 empty, +36 = `0x60833072`, the run-time address of dml_start_callback. The IRQ handler `0x507f6abd`
@@ -547,13 +560,14 @@ MDET reads no engine register after IRQ 285, and the driver reads only `+0x004`.
 3. judge_dml_result: a per-kind class mask (`0x62f2395f + 20 item`, all 0), then the IP area and the detect area from
    FCS (`0x508c0139` -> `0x5099d8ab`, `0x5099dbf2`: x 0..639, y 0..479, or y 36..443 when object 0x85b1 reads 5). No
    score threshold.
-4. stabilization: per class up to 50 tracks; a detection matches a track when its centre is within w / 2 + 100 and
-   h / 2 + 100 of it, the area ratio is 30..300 %, the mean area at least 100 px^2 (classes 0, 3, 6) or 10, the mean
-   score at least 50 (`0x50813d79..0x50813eb2`). A new track needs 6 hits to register ([915]; 10 when the score is
-   <= 100 and the area <= 37,200 px^2; `0x5081455a`), so a box first seen in one pass reports in the seventh (I from the
-   order). A registered track survives 8 missed passes ([905]; 4 or 6 for small or weak boxes), an unregistered 4.
-   The eight best registered tracks per class with the centre in the display area (calc_disp_area_lv `0x5081303c`:
-   e.g. 4:3 {0, 0, 640, 480}, 16:9 still or movie {0, 60, 640, 420}, 17:9 {0, 70, 640, 410}) go on (`0x50814b5b`).
+4. stabilization: per class up to 50 tracks; a detection matches a track when its centre is within w / 2 + 100 and h /
+   2 + 100 of it, the area ratio is 30..300 %, the mean area at least 100 px^2 (classes 0, 3, 6) or 10, the mean score at
+   least 50 (`0x50813d79..0x50813eb2`). A new track needs 6 hits to register ([915]; 10 when the score is <= 100 and the
+   area <= 37,200 px^2; `0x5081455a`), so a box first seen in one pass reports in the seventh (I from the order). A
+   registered track is lost at the 8th miss in a row ([905]; the 4th or 6th for small or weak boxes), one not yet
+   registered at the 4th (the 2nd or 3rd). The eight best registered tracks per class with the centre in the display
+   area (calc_disp_area_lv `0x5081303c`: e.g. 4:3 {0, 0, 640, 480}, 16:9 still or movie {0, 60, 640, 420}, 17:9 {0, 70,
+   640, 410}) go on (`0x50814b5b`).
 5. combination: classes 3g, 3g+1, 3g+2 are the body and two parts of group g = 0, 1, 2 (`0x50815041..0x508151bd`);
    a body alone makes an entry; parts pair with bodies through judge_comb / judge_parts_comb (not read in detail).
 6. calc_offer_data: bodies, then lone part 2, then lone part 1, by score, at most 24; set_subject_detect_result
@@ -591,9 +605,9 @@ is the learning data's address and "work" the feature-map area; the names listed
    (b) The FCS calls MDET makes on CPU 3 (`0x508c0139`, and `0x508c1de0` -> `0x509b1bc5` / `0x509b08b9` for the movie
    flag) must run or be answered, and the flag must equal the record's byte +25. (c) The power saver (`(0xa337f08b)`,
    `0x5085507a`) skips the engine after five passes of its idle condition; what feeds it is ?. (d) The weight load to
-   `0x9511ca00` and the work area at `0x94a12a00` lie in the `0x9xxxxxxx` window the lab does not map (U6); S-DML
-   needs neither, but learning_data_load's copy must land or be stubbed. (e) take_mov's offered record (w 640, h 480 /
-   360 / 340, buff_id, byte +25) and the YC buffer calls (`0x50534dd1`, `0x50534bbd`) must be served.
+   `0x9511ca00` lands on the bus since hle-gaps/4.3.md 4.3.99; the work area at `0x94a12a00` is not mapped (U6). S-DML
+   needs neither. (e) take_mov's offered record (w 640, h 480 / 360 / 340, buff_id, byte +25) and the YC buffer calls
+   (`0x50534dd1`, `0x50534bbd`) must be served.
 
 ### 5.3 Step C, part 1: MDET_DL native with S-DML (2026-11-07)
 
@@ -603,6 +617,16 @@ records and LAF, with S-DML standing for the engine. It is HLE step 4's CPU 3 at
 subject; 5.4 adds the scene's boxes as its records (5.2.1). Code: `emu/src/lab/mdet.mjs`, `emu/src/dev/dml.mjs`, the
 firmware's side with its evidence in `emu/src/fw/models.mjs` `mdet` and the board's `dml`; test
 `emu/test/test_mdet.mjs`.
+
+Since 2026-12-02 the default on E143, and since 2026-12-24 on E146 and E147, runs these tasks on CPU 3's own core
+instead (`--cpu3 auto`, `docs/hle-gaps/4.6.md` 4.6.15): the requests, flags, queue, engine IRQs and LAF's events below
+are then core 3's, natively, and S-MDETDL is the `--cpu3 stand-in` path, which `test_mdet.mjs` pins. With TAKE native
+(`--take auto`, the default on the three bodies) TAKE registers the callback, makes the start, change and end, sets the
+subject bit and takes its message 81 itself (`docs/hle-gaps/4.1.md` 4.1.32). S-TAKEMDET then makes only the offers, and
+clears the tracking sources' bits in the mode TAKE gives take_mov where TAKE_MOV's frames do not run. They run while
+subject detection is on with the scene's live view (`--lv-frames auto`, the default since 2026-12-27), or always with
+`--lv-frames on` (`docs/hle-gaps/4.2.md` 4.2.21, `docs/hle-gaps/4.4.md` 4.4.24). Where 5.3 to 5.9 say that TAKE does not
+run, they describe the stand-in route.
 
 **The request path (D).** Each of TAKE's calls goes through the poster `0x5080ad65`: it copies the request into MDET's
 slot `0xa3375b98` (its kind byte the slot's busy mark) and posts `0x5080b987` with the slot to CPU 3 (sys_callrequest at
@@ -631,9 +655,9 @@ S-SUBJECT wrote before, and LAF's setter refuses an offer's result while it is 0
 
 | Label | What |
 |---|---|
-| S-TAKEMDET | TAKE's and take_mov's requests (TAKE_MOV does not run): with S-SCENE's live view and the setting at a kind, mdet_dl_start once, mdet_dl_change_mode at a change of kind, mdet_dl_end at OFF, and one offer per S-SCENE frame step with {frame number, a buffer id, 640, 480, still, 100 %, DISP_FRAME's aspect code}; the buffer id names a 640 x 480 YC buffer from S-HEAP, whose lock, address and release are answered (a bank the manager refuses natively); its pixels are not written |
+| S-TAKEMDET | TAKE's and take_mov's requests on the stand-in route, where TAKE and TAKE_MOV do not run (on TAKE's native route the offers alone, above): with S-SCENE's live view and the setting at a kind, mdet_dl_start once, mdet_dl_change_mode at a change of kind, mdet_dl_end at OFF, and one offer per S-SCENE frame step with {frame number, a buffer id, 640, 480, still, 100 %, DISP_FRAME's aspect code}; the buffer id names a 640 x 480 YC buffer at an address of the lab's with no memory behind it, whose lock, address and release are answered (a bank the manager refuses natively); nothing reads its pixels. At Movie the offer is 640 x 360 or 640 x 340 with the movie flag (hle-gaps/4.6.md 4.6.42) |
 | S-MDETDL | the poster's return path serves ring [3][0] at once through S-CPU3 (which now dispatches by function and still fails on any other): `0x5080b987` in interrupt context, then a turn of each MDET_DL task whose flag is set, from its entry on a harness stack until it waits for its flag with the flag clear; CPU 3's flags 0x3003..0x3006 kept by the lab at OlyEvSt, iOlyEvSt, OlyEvWt and OlyEvCl; the offer's wait for the engine takes IRQ 53, runs the lab clock to S-DML's completion and delivers IRQ 285 (lab-delivered, its firmware-attached handler in interrupt context); a request that makes the firmware log an error stops the session |
-| S-LEARNDATA | learning_data_load's read of group 0x800f to `0x9511ca00` answered with the reader's record {address, 9,383,936} and nothing copied |
+| S-LEARNDATA | only on a host without the large-data block (a browser): learning_data_load's read of group 0x800f to `0x9511ca00` answered with the reader's record {address, 9,383,936} and nothing copied. Elsewhere the read runs natively (`hle-gaps/4.3.md` 4.3.99) |
 | S-DML | the engine's registers as storage, the power words, a start that keeps the register image written since the last one (the debug API's `dml` op), zeroes 9 x (`0x9c18111c`) x 16 bytes at (`0x9c181118`) << 4, and completes after 10 ms of lab time (A-DML-1) with `+0x004` bit 14 (W1C) and IRQ 285 |
 
 MDET's DISP_FRAME posts (UP_FACE after LAF writes the frame table) wait for S-CPU3's next drain, which makes one
@@ -660,7 +684,8 @@ latches.
 
 **Open.** S-DML's records from S-SCENE's subjects: done in 5.4, with LAF's step to the frame table (5.2.1 (a)). Whether
 CPU 3 really works in zero lab time around the engine's run (I) and the engine's run time (A-DML-1, ?). The YC frame's
-content and size (4.2) and whether TAKE offers every frame. The weights stay outside the lab (U6).
+content and size (4.2) and whether TAKE offers every frame. The weights are on the bus since hle-gaps/4.3.md 4.3.99; no
+network reads them.
 
 ### 5.4 Step C, part 2: the scene's boxes through MDET (2026-11-07)
 
@@ -669,8 +694,9 @@ area is zeroed, as the engine's records are laid out (5.2): u16 words +0 score, 
 slot 0 of the record's class; a record that does not fit is the lab's error. For each offer S-TAKEMDET gives S-SCENE's
 subjects of the offer's kind at the offer's scene time, placed in MDET's 640 x 480 frame as S-SUBJECT places them (its
 `frames()`: the subject's box on the panel taken back through DISP_FRAME's transform, 5.1), each as a body record of
-class 0 (group g = 0 of 5.2's classes 3g, 3g + 1, 3g + 2: S-SCENE's subjects carry no sub-kind, I) with the score
-`0x0e00` (223 after MDET's scaling) and its centre and even size (5.2.1 items 3 and 4). No part records are written.
+class 0 (group g = 0 of 5.2's classes 3g, 3g + 1, 3g + 2; since hle-gaps/4.6.md 4.6.42 the scene names the group) with
+the score `0x0e00` (223 after MDET's scaling) and its centre and even size (5.2.1 items 3 and 4). No part records are
+written.
 
 **Evidence (X, E143, `test_mdet.mjs`; the rider of the moving preset held still, MOTOR_SPORTS, the TFT at 4:3).**
 S-DML's record in class 0, slot 0 is {score `0x0e00`, h 244, w 232, cy 325, cx 320} for S-SUBJECT's box `{204, 203, 436,
@@ -767,9 +793,10 @@ mode has the subject bit and S-SUBJECT made no write; at OFF the table is empty 
 MDET's box followed S-DML's placed box offer by offer within 1 px (the records' even size, the centre's clamp at 639;
 X).
 
-**S-SUBJECT elsewhere.** The subject facts and the mdet facts are both E143's only (`emu/src/fw/models.mjs`), so no body
-runs S-SUBJECT's writes today. It stays for a body that would give the first without the second, and the stand-in
-session of `test_subject.mjs` runs it with the mdet facts removed before the session opens.
+**S-SUBJECT elsewhere.** E143 has both the subject facts and the mdet facts (`emu/src/fw/models.mjs`), and since
+2026-12-24 E146 and E147 too (read by rule, `docs/hle-gaps/4.6.md` 4.6.31), so no body runs S-SUBJECT's writes today. It
+stays for a body that would give the first without the second, and the stand-in session of `test_subject.mjs` runs it
+with the mdet facts removed before the session opens.
 
 **Open.** After a display switch (`lv`) from the TFT the EVF composite has no IMG3 plane at all, so no subject frame is
 shown there; a session started on the EVF shows it (X, the same before and after this step; located in 5.6). Part
@@ -786,21 +813,30 @@ read as far as the lab can follow it. Code: `emu/src/lab/scene.mjs` (the race pr
 `emu/test/test_subject.mjs`.
 
 **S-SCENE (the harness's, not firmware evidence).** A layer may carry an offset `x_m` (m on its plane at lab time 0);
-the preset `race` has the sky and two layers of the new pattern `racer`, a motorcycle with its rider side on: `far` at
-14 m, 2.4 m to the left, 3 m/s, and `near` at 8 m, 1.2 m to the right, 4 m/s. `SUBJECTS.racer` is a motorsport subject
-(tyres to helmet top) with one part, `helmet`; `subjectsAt` reports each subject's parts, clipped like its box. The
-other presets render, focus and report as before (no offset, the rider has no part), and the defaults are unchanged.
+the preset `race` has the sky, the ground (`track`, since 2026-12-28) and two motorcycles with their riders side on:
+`far` (pattern `chaser`; `racer` until 2026-12-28) at 14 m, 2.4 m to the left, 3 m/s, and `near` (`racer`) at 8 m, 1.2 m
+to the right, 4 m/s. Each is a motorsport subject (tyres to helmet top) with one part, `helmet`; `subjectsAt` reports
+each subject's parts, clipped like its box. The other presets render, focus and report as before (no offset, the rider
+has no part), and the defaults are unchanged.
+
+**A long lens (2026-12-24).** A moving layer wraps with a period of 1.25 frame widths, and the picture shows each copy
+from half a period before its middle to half a period after. `subjectsAt` now cuts each copy's extent and parts there.
+Before, once the frame was narrower on the layer than 0.8 of the extent (from about 97 mm for the rider at 8 m), it gave
+boxes of copies not drawn: `moving` at 150 mm at time 0 had three subjects for one rider (X). A box is still the whole
+extent, so where only an empty corner of it is in the frame it is still reported. The preset `moving`'s rider and the
+ball are still cut so; an added subject is not (8), nor, since 2026-12-28, are the race's two, which wrap after a
+frame's width and their own instead (hle-gaps/4.2.md 4.2.25).
 
 **Which part is which (D, I, ?).** No string names a group or a part: the code says parts1 / parts2, `parts[0]` /
 `parts[1]`, `dl_target_part`, `dl_cp_part2_to_body_flg` (D). What the code orders (D): combination pairs part 1 into
 part 2 as well as into the body (the (2, 1) call below); calc_offer_data offers bodies, then a lone part 2, then a lone
-part 1 (5.2); and LAF tries subject 0's parts as a target in the order of object 0x79a2's words 159..161, which read
-1, 2, 0 (X, through the property read; mdet_laf_init_param `0x508215df..0x5082162a` copies them to `0xa337ed18..1a`,
-and mdet_laf_dl_internal_start walks them, below). So part 2 is the larger part that holds part 1, part 1 the most
-specific (I: a head around an eye). S-DML writes the racer's helmet as part 2, class 3g + 2 (I), in group 0 (the
-scene's subjects carry no sub-kind). Which object each part is per kind (helmet, eye, cockpit) is ?. For AIRPLANE
-S-DML writes MDET's classes 7 and 8 the other way round, as the network does (change_parts_data, 5.2); no AIRPLANE
-subject has a part yet.
+part 1 (5.2); and LAF tries subject 0's parts as a target in the order of object 0x79a2's words 159..161, which read 1,
+2, 0 (X, through the property read; mdet_laf_init_param `0x508215df..0x5082162a` copies them to `0xa337ed18..1a`, and
+mdet_laf_dl_internal_start walks them, below). So part 2 is the larger part that holds part 1, part 1 the most specific
+(I: a head around an eye). S-DML writes the racer's helmet as part 1 of group 2, class 7, and its body as class 6
+(hle-gaps/4.6.md 4.6.42; until then as part 2 of group 0, class 2, which the runs below had). Which object each part is
+per kind (helmet, eye, cockpit) is I at most (section 8). For AIRPLANE S-DML writes MDET's classes 7 and 8 the other way
+round, as the network does (change_parts_data, 5.2); the added airplane's cockpit is part 2 (section 8).
 
 **The pairing rule (D, read in the VM's objdump; the trace ids are the logger table's at `0x509bec34 + 36 id`).**
 combination (`0x50814eb7`, trace id 648) runs, for each group g of classes 3g..3g + 2 (`0x50815050..0x50815100`):
@@ -825,17 +861,18 @@ when more than one part overlaps it (`0x50815804..0x50815822`) never applies, an
 pairs with the body whose box it overlaps, the nearest in centre and size when several do (I from the arithmetic).
 S-DML places each part at its own box; nothing is placed for the rule.
 
-**MDET with several subjects and parts (X).** Scratch probes with records written by hand (not committed): two bodies
-in class 0 gave two subject records of sbj_kind 6 and two list records; a body with part 1 and part 2 inside it one
-record with both parts; a part 2 at (600, 50), outside the body, two records, the body alone and a lone part 2 (body
-empty); classes 3..5 sbj_kind 7. With the race held still (`test_mdet.mjs`): S-DML's class 0 holds the two bodies, class
-2 the two helmets, class 1 nothing; MDET reports nothing for [915] = 6 runs, then two records, far {142, 298, 150, 120,
-223, 1} with part 2 {159, 249, 22, 22, 223, 1}, near {475, 341, 264, 210, 223, 1} with {503, 255, 38, 38, 223, 1}, part
-1 empty, each helmet with its own body. LAF keeps its subjects as [3][8] arrays, body, part 1, part 2 by 8 subjects:
-the valid bytes at `0xa337d53c`, cx, cy, w, h as halfwords at `0xa337d554`, `0xa337d584`, `0xa337d5b4`, `0xa337d5e4`
-(the bodies in row 0, the helmets in row 2), and its list writer `0x5083a761` writes row 0 alone: two list records,
-the bodies'. A lone part gets no LAF entry and no frame. DISP_FRAME draws the two list frames, each on its racer
-(`test_subject.mjs`); main and part flags stay 0.
+**MDET with several subjects and parts (X).** Scratch probes with records written by hand (not committed): two bodies in
+class 0 gave two subject records of sbj_kind 6 and two list records; a body with part 1 and part 2 inside it one record
+with both parts; a part 2 at (600, 50), outside the body, two records, the body alone and a lone part 2 (body empty);
+classes 3..5 sbj_kind 7. With the race held still (`test_mdet.mjs`; the classes and parts as they were before 4.6.42:
+now classes 6 and 7, sbj_kind 8, part 1): S-DML's class 0 holds the two bodies, class 2 the two helmets, class 1
+nothing; MDET reports nothing for [915] = 6 runs, then two records, far {142, 298, 150, 120, 223, 1} with part 2 {159,
+249, 22, 22, 223, 1}, near {475, 341, 264, 210, 223, 1} with {503, 255, 38, 38, 223, 1}, part 1 empty, each helmet with
+its own body. LAF keeps its subjects as [3][8] arrays, body, part 1, part 2 by 8 subjects: the valid bytes at
+`0xa337d53c`, cx, cy, w, h as halfwords at `0xa337d554`, `0xa337d584`, `0xa337d5b4`, `0xa337d5e4` (the bodies in row 0,
+the helmets in row 2), and its list writer `0x5083a761` writes row 0 alone: two list records, the bodies'. A lone part
+gets no LAF entry and no frame. DISP_FRAME draws the two list frames, each on its racer (`test_subject.mjs`); main and
+part flags stay 0.
 
 **Tracks across a change of scene (X).** MDET's stabilisation keeps a registered track through passes without a
 detection and through mdet_dl_end and start; a detection inside its gate takes it over at once. Switched straight from
@@ -894,14 +931,15 @@ and mode (FCS: the AF module of step B, CPU 1 and CPU 3) and LAF's frame trace o
 input a minimal stand-in could give as the camera would (I), so U9 stays open with its inputs named. Nothing in the lab
 writes `0xa337f082` or the candidate bytes.
 
-**What the lab does (changed stand-ins).** S-DML writes every subject of the kind S-SCENE shows (up to the table's 8)
-as a body record in class 0 and each part it names at the part's own box in its class of the group (the helmet in class
-2), all with the score 0x0e00; S-TAKEMDET is unchanged. S-SCENE has the race preset.
+**What the lab does (changed stand-ins).** S-DML writes every subject of the kind S-SCENE shows (up to the table's 8) as
+a body record in the body's class of its group and each part it names at the part's own box in its class of the group
+(the race's body in class 6, the helmet in class 7, 4.6.42), all with the score 0x0e00; S-TAKEMDET is unchanged. S-SCENE
+has the race preset.
 
-**Evidence (X, E143).** `test_mdet.mjs`: after 10 passes without a subject, the race held still: S-DML's class 0
-holds the two bodies and class 2 the two helmets ({cx, cy, w, h, score} from the placed boxes); after [915] = 6 runs no
-subject and no frame; after the seventh two subject records of sbj_kind 6, each body with its own helmet as part 2 and
-part 1 empty; MDET's table holds the two bodies as list records, main and part flags 0; OFF empties it and takes the
+**Evidence (X, E143).** `test_mdet.mjs`: after 10 passes without a subject, the race held still: S-DML's class 6 holds
+the two bodies and class 7 the two helmets ({cx, cy, w, h, score} from the placed boxes); after [915] = 6 runs no
+subject and no frame; after the seventh two subject records of sbj_kind 8, each body with its own helmet as part 1 and
+part 2 empty; MDET's table holds the two bodies as list records, main and part flags 0; OFF empties it and takes the
 subject bit away. `test_subject.mjs`: the racers' boxes and helmets against the pixels S-SCENE renders; in play, no
 frame after six offers, two frames after the eighth, each on its racer's panel box (at least 70 % of each edge), and
 none at OFF.
@@ -964,13 +1002,15 @@ lab, so nothing registered it. Fix: S-TAKEMDET makes that registration natively 
 mdet_dl_start; the status callback then runs `_exec` and TAKE's callback, which posts TAKE's message 81 (handler
 `0x506d993e`) to TAKE's queue 0x5e through OlyQeWr and sets `0xa32df204`, its guard, until TAKE's handler clears it
 (`0x506d98f0..0x506d9966`, D; X: one message, the guard 1). TAKE's handler would rebuild TAKE's live-view request
-(`0x5039c864` -> `0x5039bb7e`); TAKE does not run, so the message stays in its queue (U10). Siblings (D): `0x50801a5b`
-posts three more records, each filled by its own registrar: `0xa3345618` (`0x50801dba..`), `0xa33457e4` (`0x50802503..`)
-and `0xa33458b0`, which mdet_laf_chase_object (25, `0x508027c8`, take_mov's request from `0x503a4c66` and `0x503a4cd7`)
-fills with take_mov's callback (`0x5080287a..0x50802895`). The last is posted at every end frame, unconditionally:
-mdet_laf_end_frame_calc_cpu_func calls mdet_laf_chase_object_cb_after_endframe (52, `0x50803df6`) at `0x50825bb0`. A
-scratch run that posted end frames without a chase request trapped the same way (X: the deferred call of address 0 from
-`0x50801a15`, stack through `0x50803e45`). It is not registered by the lab: no lab session runs an end frame (below).
+(`0x5039c864` -> `0x5039bb7e`); TAKE does not run, so the message stays in its queue (U10; both are so on the stand-in
+route only: on TAKE's native route it registers the callback and takes the message itself, 5.3). Siblings (D):
+`0x50801a5b` posts three more records, each filled by its own registrar: `0xa3345618` (`0x50801dba..`), `0xa33457e4`
+(`0x50802503..`) and `0xa33458b0`, which mdet_laf_chase_object (25, `0x508027c8`, take_mov's request from `0x503a4c66`
+and `0x503a4cd7`) fills with take_mov's callback (`0x5080287a..0x50802895`). The last is posted at every end frame,
+unconditionally: mdet_laf_end_frame_calc_cpu_func calls mdet_laf_chase_object_cb_after_endframe (52, `0x50803df6`) at
+`0x50825bb0`. A scratch run that posted end frames without a chase request trapped the same way (X: the deferred call of
+address 0 from `0x50801a15`, stack through `0x50803e45`). It is not registered by the lab: no lab session runs an end
+frame (below).
 
 **MDET_CALC_MAIN_CPU3 and MDET_E_SEND_CPU3 (D).** MDET_CALC_MAIN_CPU3 (`0x50800b03`) reads 16-byte messages from its
 queue `(0x600436f8)` = 0x3005 (OlyQeRd, timeout -1, `0x508015c6`), takes the word +8 as the event, subtracts 0x10000000
@@ -1037,9 +1077,10 @@ area of the AF library. The lab now runs those three init steps natively, in the
 (H-FCSAF); they log no error (X), where the whole init logs errors 0x1c005002 in the lab (X) and stays out. The lab's
 settings are the firmware's defaults (X, through the property read): mode 3, point 526, 3 x 3; the record reads {526, 3,
 0, 3, 3, 0, 0} and LAF's area x 279..361, y 196..284 (X), centred on MDET's frame (320, 240). What a running camera has
-at live view is the user's AF target setting (I); S-AFOSD's frame at (400, 300) in DISP_FRAME's coordinates is the lab's
-(I) and is not derived from this record. A later change of the AF target is not followed: the settings step does not
-run.
+at live view is the user's AF target setting (I); S-AFOSD's frame at (400, 300) in DISP_FRAME's coordinates (not used
+with `--take native`, hle-gaps/4.4.md 4.4.19) is the lab's (I) and is not derived from this record. A later change of
+the AF target is not followed on the stand-in route, where the settings step does not run; with `--take native` the AF's
+start runs it (X, hle-gaps/4.4.md 4.4.24).
 
 **What runs now (X, E143).** `test_mdet.mjs`: at the offer that first reports the still rider (box {204, 203, 436, 447},
 which overlaps the area) LAF marks it candidate 0, sets the tracking status (`0xa337f085` = 1) and its seen copy
@@ -1051,7 +1092,8 @@ the one body in the area, is the candidate (LAF's slot 0, its centre), the far o
 before for one offer (X: writes stop for one offer at the change, 5.6 item 4's branch with no candidate), and DISP_FRAME
 still draws grey list frames. A main frame (kind 7 colour 4 per 5.1) and a part frame are not drawn: their state is not
 reached, so their colours and what main against list means on screen are not verified here (5.1's D stands). U10 (when
-TAKE clears request 1) is not on this path: TAKE's handler of message 81 is (I), and it does not run.
+TAKE clears request 1) is not on this path: TAKE's handler of message 81 is (I), and it does not run
+(on TAKE's native route it does, 5.3 and U10).
 
 **Stand-ins (changed and new).** S-TAKEMDET: TAKE's registration of its status-change callback first. S-MDETDL: also
 MDET_E_SEND_CPU3 and MDET_CALC_MAIN_CPU3, with flag 0x3007 and queue 0x3005 kept by the lab. S-CPU3: LAF's event setters
@@ -1161,7 +1203,7 @@ task (`0x50842033`, flag `(0x600436dc)` bit 1) takes pdt_start, pdt_set_info and
 `0x50841d6a`) through the dispatch `0x50841edd`.
 
 **S-PDT (the device, D for the behaviour the drivers rely on; X its tests).** `emu/src/dev/pdt.mjs`, the board's `pdt`
-(E143 only, UNKNOWN elsewhere), at `0x9be00000` with the registers of 2.2 as storage and every other address a bus
+(the E143 family, UNKNOWN elsewhere), at `0x9be00000` with the registers of 2.2 as storage and every other address a bus
 error. A start of either engine refused while the unit or the engine is held in reset or while it runs; it keeps the
 parameters written since the last start as the run's image (the debug API's `pdt` op), sets the result registers from
 the lab's words (0 where none; a write of a result register is a bus error) and completes after 2 ms of lab time
@@ -1205,7 +1247,9 @@ and the colour tracking's use of it, so that S-PDT's TRC results can put the box
 later mode-3 frames, EMS1's output and the judge-colour run. Standing in for (1)..(3) with made-up values would hand LAF
 a geometry and buffers the camera did not compute, and a zero record traps (above); the end frame, `0xa337f082` and the
 main and part frames are therefore not produced, and their kind 7 / colour 4 and kind 8 on the panel stay as 5.1 read
-them (D, not X). U10 is not on this path. TAKE's message 81 (5.7) does not matter for it.
+them (D, not X). U10 is not on this path. TAKE's message 81 (5.7) does not matter for it. (2026-12-27: (1) to (3) run
+with `--lv-frames on`, and the main record and its kind 7, colour 4 are X; the part frame since then too: 5.9,
+hle-gaps/4.2.md 4.2.21, hle-gaps/4.4.md 4.4.24.)
 
 **Open.** U9 and U11 as above; the status bit S-PDT sets; what PDT's results are (the face / body judgement's input);
 the TRC passes' parameter blocks and results; whether CPU 3's deferred calls run after the turn or inside it (I).
@@ -1293,7 +1337,9 @@ writes no frame table (`0x5083a766` not entered) and its row 0 keeps its centre,
 frame is not written either. Why LAF stops there is not read. On the camera the LAF mode makes take_mov ask a chase
 cycle on every live-view frame (5.8), so LAF does not stay in this state. The lab therefore does not serve the message
 in a session: there it stays in TAKE's queue, as before, and the frames of 5.4 to 5.7 are unchanged (golden sessions
-byte-identical; `test_subject.mjs` unchanged). The test serves it.
+byte-identical; `test_subject.mjs` unchanged). The test serves it. (On TAKE's native route, the default since, TAKE
+takes the message in a session, with the tracking sources' bits cleared for take_mov where the through image's frames
+do not run; 5.3.)
 
 **TAKE_MOV's frame events (D; the stop).** take_mov's per-frame EMS1 run starts in TAKE_MOV's frame step `0x506de41f`
 (the LAF test of 5.8 at `0x506de4b9`, the EMS1 record at TAKE_MOV's context `+0x310`; `+0x328` holds take_mov's offer
@@ -1334,7 +1380,7 @@ others not addresses: dma_5, dma_11..15), correlation (cor_*) and statistics (st
 firmware allocates for it are named IMGBUFF_ALOC_EMS_Y, _EMS_AE, _EMS_STAT, _EMS_CORR (`0x61a637f8..`), and
 "his_ems1_data e1a1: x y / trust" (`0x609e87b7`) is LAF's print of an area's motion. So EMS1 is a block-matching motion
 and statistics engine on the front end's image (`cam rapinput` lists EMS1 among the blocks fed from the sensor's
-sources, hle-gaps 4.2), writing its Y, AE, statistics and correlation outputs by DMA; its input is not memory.
+sources, hle-gaps/4.2.md 4.2), writing its Y, AE, statistics and correlation outputs by DMA; its input is not memory.
 take_mov's job is `0x62a4532c`: the channel mask `(areas & 7) << 1` (channels 1 to 3, LAF's three EMS1 areas), the
 completion `0x503a6c51`; the pre-callback (5.8) copies LAF's three 60-byte areas (mdet_laf_get_ems1_area, 132) to
 `0x62a411cc` and `0x503a74e9` writes their words into the channels' area records (pos_1.. from the areas' words,
@@ -1355,15 +1401,15 @@ record). Correction to 5.8 ("a table by the frame record's readout-mode word").
 address a bus error: the state word (3 until the power-up), the status (write 1 to clear, IRQ 276 high while a bit is
 set), a start (`+0x008` with a channel's run bit 5k + 4, while the state word is 0) keeping the parameters written since
 the last start as the run's image (the debug API's `ems1` op), the result RAMs set from the lab's words (none: 0) and
-the completion after 1 ms of lab time (A-EMS1-1) with each run channel's bit; a nonzero block trigger is refused (what a
-block is: not read); the four tables read back what was written (the driver's verify loop; the second pair at most 256
-words each, the gap between them, where the job check allows 0x3a8). Nothing is written to memory. The firmware's driver
-on it (`test_mdet.mjs` ems1Driver, on CPU 0): the init attaches 276 in CPU 0's handler table and powers the engine up
-and down; a job of channel 1 (its area record valid, the rest 0) through the entry and the kick: the power-up, 167
-writes, the start word `0x0a000220` (channel 1's run bit 9, its ae_2 field 1 at bits 5..7, bits 25 and 27), the block
-trigger 0; after 1 ms IRQ 276 with bit 9; the handler clears it, stops the engine, calls the job's completion with the
-job and 0 and powers the engine down; no error log; the player lists S-EMS1 and A-EMS1-1. Golden sessions are
-byte-identical (X): none makes an EMS1 job.
+the completion after 1 ms of lab time (A-EMS1-1) with each run channel's bit; a nonzero block trigger was refused until
+hle-gaps/4.2.md 4.2.21 (what a block is: not read); the four tables read back what was written (the driver's verify
+loop; the second pair at most 256 words each, the gap between them, where the job check allows 0x3a8). Nothing is
+written to memory. The firmware's driver on it (`test_mdet.mjs` ems1Driver, on CPU 0): the init attaches 276 in CPU 0's
+handler table and powers the engine up and down; a job of channel 1 (its area record valid, the rest 0) through the
+entry and the kick: the power-up, 167 writes, the start word `0x0a000220` (channel 1's run bit 9, its ae_2 field 1 at
+bits 5..7, bits 25 and 27), the block trigger 0; after 1 ms IRQ 276 with bit 9; the handler clears it, stops the engine,
+calls the job's completion with the job and 0 and powers the engine down; no error log; the player lists S-EMS1 and
+A-EMS1-1. Golden sessions are byte-identical (X): none makes an EMS1 job.
 
 **TRC's passes (4 of the goal).** Not reached: no chase cycle runs, so no TRC pass is started and no result format was
 decoded (5.8's open item stands).
@@ -1381,7 +1427,8 @@ statistics, correlation by DMA, and the status take_mov's completion `0x503a6c51
 read), which S-EMS1 does not compute; (3) then LAF's parameters (`0x503a4a88`, TAKE's `0x506e268b` with the switch
 above) and the chase requests of 5.8; (4) TRC's per-pass parameter and result formats. The end frame, `0xa337f082` and
 the main and part frames therefore stay out, and their kind 7 / colour 4 and kind 8 on the panel stay as 5.1 read them
-(D, not X). U10 is not on this path.
+(D, not X). U10 is not on this path. (2026-12-27: (1) and (3) run with `--lv-frames on`, and the main record and its
+kind 7, colour 4 are X; (2) for LAF's areas and (4) are read and given from the scene, hle-gaps/4.4.md 4.4.23.)
 
 **Open.** U9 as narrowed; U12 (new): the live-view sequencer's frame callbacks and TAKE_MOV's frame information; what
 `0x509b096c` (the AF library's tracking answer) and `0x506d8c9f` (TAKE's MDET_DL bit) read; why LAF stops writing tables
@@ -1390,8 +1437,8 @@ once started; EMS1's block trigger, its pause and its run time; the result RAMs'
 ## 6. Corrections to other documents
 
 - `emu/fwmap/E143.labels.json`, gap@0x507f66d5: "DISP_SYNC device driver: 0x9c180000 ..." should read DISP_SYNC
-  helpers to `0x507f68a5`, then the DML driver `0x507f68a8..0x507f906b` (clock 50, IRQ 285) (D, 2.1). Not changed in
-  this survey (docs only).
+  helpers to `0x507f68a5`, then the DML driver `0x507f68a8..0x507f906b` (clock 50, IRQ 285) (D, 2.1). Corrected
+  2026-12-27.
 - `docs/om1-cores-spec.md` §4 lists IRQs 278 / 279 / 286 / 287 for detection; IRQ 285 (DML) and its core belong
   beside them.
 - The three "frame bitmaps" DISP_FRAME's start loads (12417, 61473, 35185; `emu/src/lab/camapp.mjs` S-DISPFRAME,
@@ -1404,42 +1451,52 @@ once started; EMS1's block trigger, its pause and its run time; the result RAMs'
 - **U1** Read (section 5.1): MDET's frame table, FACE's and MDET's getters and DISP_FRAME's draw_face; UP_LOCKON's
   record. What the fifth halfword's other byte and the lockon box's fields are beyond position and state is ?.
 - **U2** Read (section 5.1): settings id 1682, object `0x1e71`, TAKE's context +206, take_mov, `mdet_dl_change_mode`.
-- **U3** The layer schedule: what the eight register groups and the thirteen `+0x400` blocks hold, and the tables
-  `dml_set_*` read.
-- **U4** Read (section 5.2): the engine writes 9 x 32 records of `{score Q12, h, w, cy, cx}` at `(0x9c181118) << 4`
-  = `0xb64f5c80`; MDET decodes no tensor, reads no engine register, and runs class swap, area filters, 6-hit
-  stabilisation and body / part combination to 8 subject records at `0xa3376b5c`. Open: what the head's own words mean
-  (`0x9c181100`, `0x9c181110`, `0x9c181114`, the piecewise tables, the anchors' unit, the grid), which S-DML does not
-  need. LAF's step from `0xa337b1e4` to the frame table (with U9): measured in 5.4 for one body, which LAF writes as
-  the list record of its box (X), through the writer `0x5083a761` (5.5), and in 5.6 for two bodies with parts (a list
-  record per body; the parts in LAF's rows 1 and 2, not drawn). judge_comb's pairing rule is read (5.6: a part pairs
-  with the body whose box it overlaps, the nearest in centre and size); which object each part is per kind is ?.
-- **U5** The engine's numerics (operand widths, rounding, activations); not decidable statically.
-- **U6** What the `0x95xxxxxx` window is.
-- **U7** What PDT stands for and what it computes; which face IRQ is which engine; the face engines' clock name. 5.8:
-  PDT serves the AF library's IP information (mdet_laf_set_fcs_ip_info -> pdt_set_info; calc_subject_region,
-  tracking_center, pre_pdt start it), not the chase cycle; its result layout (24 words) is not read.
+- **U3** Closed (hle-gaps/4.6.md 4.6.42): the layer schedule, what the eight register groups and the thirteen `+0x400`
+  blocks hold, and the tables `dml_set_*` read.
+- **U4** Read (section 5.2): the engine writes 20 x 32 records, of which MDET reads the first 9 x 32, of `{score Q12, h,
+  w, cy, cx}` at `(0x9c181118) << 4` = `0xb64f5c80`; MDET decodes no tensor, reads no engine register, and runs class
+  swap, area filters, 6-hit stabilisation and body / part combination to 8 subject records at `0xa3376b5c`. The head's
+  own words are read (5.2) but for `+0x1218`, a threshold (I). LAF's step from `0xa337b1e4` to the frame table (with
+  U9): measured in 5.4 for one body, which LAF writes as the list record of its box (X), through the writer `0x5083a761`
+  (5.5), and in 5.6 for two bodies with parts (a list record per body; the parts in LAF's rows 1 and 2, not drawn).
+  judge_comb's pairing rule is read (5.6: a part pairs with the body whose box it overlaps, the nearest in centre and
+  size); which object each part is per kind is I (section 8: part 2 a head for birds and animals, a face for humans).
+- **U5** The engine's numerics: closed (hle-gaps/4.6.md 4.6.42) but for rounding, the removal of doubles and a box above
+  its anchor (A-DMLNET-1 to 4).
+- **U6** What the `0x95xxxxxx` window is on a camera. The lab backs the learning data's part (hle-gaps/4.3.md 4.3.99),
+  not the work area from `0x94a12a00`.
+- **U7** What PDT stands for and what it computes; the face engines' clock name (which IRQ is which: hle-gaps/4.6.md
+  4.6.30). 5.8: PDT serves the AF library's IP information (mdet_laf_set_fcs_ip_info -> pdt_set_info;
+  calc_subject_region, tracking_center, pre_pdt start it), not the chase cycle; its result layout (24 words) is not
+  read.
 - **U8** E134's detection lineage (blocks `0x010f` and `0x0111`) and E139's.
 - **U9** MDET's state `0xa337f082 = 1`, in which its writer fills the main record (drawn as kind 7, colour 4) and the
   part record (kind 8, under frame mode bit `0x10`). Located in 5.6 (D, X): mdet_laf_dl_internal_start sets it, for a
-  target part of subject 0, from LAF's frame trace on MDET_CALC_MAIN_CPU3 (exec_trace, which also runs the main and
-  part writer) when subject 0 is a main-subject candidate; candidates are the subjects that overlap the AF area, which
-  the setter copies from the CPU 3 FCS call `0x508c00a3`. Narrowed in 5.7 (D, X): the trap was TAKE's status-change
-  callback never registered (fixed); the AF area is the AF target's cells in the AF library's grid, from the camera's
-  AF target setting (H-FCSAF), and a subject under it is the candidate with its tracking status set natively;
-  MDET_CALC_MAIN runs natively on the firmware's posts. The end-frame event comes only at the end of LAF's chase
-  cycle (take_mov's mdet_laf_chase_object, EMS1 / EMS2 and the PDT / TRC unit, whose completions mdet_laf_end_frame
-  collects), which the lab does not run, so the byte stays 0. Read in 5.8 (D, X): the cycle (one request per live-view
-  frame from take_mov after its EMS1 run; the first end frame after LAF's start needs TRC's colour tracking alone),
-  S-PDT, the native PDT / TRC init and LAF's start on both. It stops at take_mov: LAF's start with take_mov's
-  parameters (LAF's state 2, which a chase request needs) and the requests are built from TAKE_MOV's EMS1 state (U11).
-  Open: those, the TRC passes' results, what the offer's `mag` byte is, the thresholds `0xa337ee8c` / `0xa337ee90`,
-  and which of TAKE's conditions sets request 32. 5.9: take_mov's LAF mode and LAF's start and end now run natively
-  from TAKE's message 81 (in a test); the cycle stops at TAKE_MOV's frame events (U12).
+  target part of subject 0, from LAF's frame trace on MDET_CALC_MAIN_CPU3 (exec_trace, which also runs the main and part
+  writer) when subject 0 is a main-subject candidate; candidates are the subjects that overlap the AF area, which the
+  setter copies from the CPU 3 FCS call `0x508c00a3`. Narrowed in 5.7 (D, X): the trap was TAKE's status-change callback
+  never registered (fixed); the AF area is the AF target's cells in the AF library's grid, from the camera's AF target
+  setting (H-FCSAF), and a subject under it is the candidate with its tracking status set natively; MDET_CALC_MAIN runs
+  natively on the firmware's posts. The end-frame event comes only at the end of LAF's chase cycle (take_mov's
+  mdet_laf_chase_object, EMS1 / EMS2 and the PDT / TRC unit, whose completions mdet_laf_end_frame collects), which the
+  lab does not run, so the byte stays 0. Read in 5.8 (D, X): the cycle (one request per live-view frame from take_mov
+  after its EMS1 run; the first end frame after LAF's start needs TRC's colour tracking alone), S-PDT, the native PDT /
+  TRC init and LAF's start on both. It stops at take_mov: LAF's start with take_mov's parameters (LAF's state 2, which a
+  chase request needs) and the requests are built from TAKE_MOV's EMS1 state (U11). Open: those, the TRC passes'
+  results, what the offer's `mag` byte is, the thresholds `0xa337ee8c` / `0xa337ee90`, and which of TAKE's conditions
+  sets request 32. 5.9: take_mov's LAF mode and LAF's start and end now run natively from TAKE's message 81 (in a test);
+  the cycle stops at TAKE_MOV's frame events (U12). Reached with `--lv-frames on` (X, 2026-12-27, hle-gaps/4.2.md
+  4.2.21): the byte is 1 and the main record is the subject's box. The part record is seen too, round a car's helmet (X,
+  hle-gaps/4.4.md 4.4.24); it stays empty for the preset's rider followed in C-AF + TR, though request 32's bit is in
+  the frame mode (X; why is ?, 4.4.23). The frames now run whenever detection is on with the scene's live view, and
+  LAF's main subject reaches the AF library at S1 (4.4.24). The TRC passes' results: 4.4.23.
 - **U10** When TAKE's live-view request clears the subject-frame bit (`0x506d8dea`'s conditions in a running camera),
-  and how `mdet_dl_start` is given the first kind. A lead (5.7, I): at a change of LAF's tracking status TAKE's
-  callback posts TAKE message 81, whose handler `0x506d993e` rebuilds TAKE's live-view request; TAKE does not run.
-  The lab's S-TAKEFRAME sets the bit while MDET runs on the live scene (5.5, I). Not on the chase cycle's path (5.8).
+  still open; how `mdet_dl_start` is given the first kind is read: TAKE_MOV's start passes it the byte `0x62a411a3`
+  (`0x506da356`, D, 5.9). A lead (5.7, I): at a change of LAF's tracking status TAKE's callback posts TAKE message 81,
+  whose handler `0x506d993e` rebuilds TAKE's live-view request; on TAKE's native route (`--take auto`, the default on
+  E143, E146 and E147) TAKE runs, takes the message and sets the bit itself: mode 0x95 after MDET's start, 0x84 after
+  its end (`0x5039f622`; X, E143, hle-gaps/4.1.md 4.1.32). On the stand-in route S-TAKEFRAME sets it while MDET runs on
+  the live scene (5.5, I). Not on the chase cycle's path (5.8).
 - **U11** Read (section 5.9): take_mov's LAF mode bits 0x2 / 0x4 / 0x8 / 0x10 are TAKE's tracking sources, one answer
   of `0x506da448`: the AF library's tracking answer 1 / 2, FACE's answer, and LAF's own tracking status (the bit 0x10,
   subject detection's), handed to take_mov at TAKE's live-view start (`0x506d896a`) and through take_mov's setter
@@ -1449,5 +1506,76 @@ once started; EMS1's block trigger, its pause and its run time; the result RAMs'
 - **U12** TAKE_MOV's frame events: TAKE_MOV's live-view start `0x506d9d6a` gives a callback (`0x506da817`, or
   `0x506da82a`) in a record whose consumer, the image pipeline's live-view sequencer (I), calls it with each frame's
   information (`0x506de349`: `+48` / `+52` records), from which TAKE_MOV's frame step takes the EMS1 record and
-  take_mov's offer record (5.9). Not run in the lab; reading the sequencer and that information is the next step of
-  the chase cycle (with EMS1's outputs).
+  take_mov's offer record (5.9). Runs while subject detection is on with the scene's live view, or with `--lv-frames on`
+  (hle-gaps/4.2.md 4.2.18, 4.2.21, 4.4.md 4.4.24); EMS1's and TRC's results come from the scene (4.4.23).
+
+## 8. Subjects of its own for the scene (2026-12-27)
+
+**What was open.** S-DML gives MDET the boxes of S-SCENE's subjects, and the only ones were the riders of two presets,
+both motorsports. For the other kinds the lab had nothing to detect: the setting could be changed and no frame came.
+A picture of the user's own had none either.
+
+**The change (harness, S-SCENE).** A scene input's `subject` adds one to any scene (`src/lab/scene.mjs` putSubject):
+
+| Name | Kind (id 1682 on E143 and E146, 1712 on E147) | Parts |
+|---|---|---|
+| `car` | 1 motorsports | helmet |
+| `airplane` | 2 airplanes | cockpit |
+| `train` | 3 trains | cab |
+| `bird` | 4 birds | head, eye |
+| `dog`, `cat` | 5 animals | head, eye |
+| `person` | 6 humans (E146 and E147 only) | face, two eyes |
+
+- The drawings are in `src/lab/scenesubjects.mjs`, made of the shapes of `src/lab/scenedraw.mjs`, in metres, each with
+  its extent and parts. Each is a layer more, after the scene's own, whose numbers stay. It has a distance, a place in
+  the frame (by the picture, `at`, or in metres, `x_m` and `y_m`) and a speed; one that moves to the left looks to the
+  left. Without a place its middle is at 0.25 across and 0.7 down, where the pages' sliders start too: the park's
+  signpost (1.5 m) stands in the middle and hid half to three quarters of a subject there (X, the lab's frames at 25 mm;
+  beside it at least 88 % shows). Without a distance it is as far away as makes it fill 0.45 of the frame's width at the
+  lens's focal length (or as much of its height). At most 8, the subjects MDET keeps.
+- One that moves comes round again after 1.25 frame widths, or after the frame's width and its own where that is more,
+  so it is never cut and never there twice, however close or enlarged it is. At a new speed (0 too), a new distance or a
+  zoom it goes on from where it was in the picture (`scene.mjs` roundOf, goOn). As first merged it was cut in two from
+  about 2.8 times the focal length it was added at, and one stopped after it had gone round was gone (X, E143 and E147).
+- Once a scene has one, its layers are drawn, metered and focused on by distance, the first one always at the back. A
+  scene without one is drawn as before, byte for byte (`test_scene.mjs`).
+- In the user's picture a box can be marked instead: a body of a kind, without parts. Nothing looks for subjects there
+  without `--dml auto` or `net` (hle-gaps/4.6.md 4.6.42).
+- Inputs: the pages' scene panel ("Add a subject"; with a picture, a box drawn on a small copy of it), the token
+  `scene:subject=KIND[,subject.depth_m=M,subject.speed=V,subject.at=X/Y]`, `scene:subject=KIND,subject.box=X0/Y0/X1/Y1`
+  and `scene:subject=none`. A lens change carries them. They are session-log inputs, so `--replay` repeats them.
+
+**Parts (I).** Head, cockpit and the person's face are part 2; an eye, a helmet and a cab are part 1. For birds and dogs
+the network's own finds show it (X (net), hle-gaps/4.6.md 4.6.42). Evidence for the head: E147's list box function
+`0x5084e857` compares the subject's kind with 4, 5 and 13 (birds, animals, humans) at `0x5084e98d..0x5084e998`, and only
+for these takes part 2's row, where part 2 is present and its centre lies in the area given (`0x5084e99a..0x5084e9cb`),
+else the body's (D). E143's `0x50837b05` has no such choice and uses the body's row (D). That part 2 is a head there is
+I; no string names it. For humans part 2 is a face and part 1 an eye (D, `docs/hle-gaps/4.6.md` 4.6.37).
+
+**What the frames show (X, a grey wall, one subject in the middle).**
+
+- E143: one grey list frame (colour 3, 5.1) round the whole subject for all six drawings of its five kinds.
+- E146 and E147: round the whole car, airplane and train, but round the head alone of a bird, a dog and a cat, and round
+  the face of a person. On E143 a person is no subject of the detection; its face engines find the face (4.6.37).
+- E147, the same drawings without their parts (an experiment, not in the tree): the frame of a person, a dog, a bird is
+  half as wide and half as high as the body, about its middle ([299, 186, 341, 294] for [278, 132, 362, 348]). This is
+  what 4.6.31 saw with the rider's box given as HUMAN's. Which instruction halves it was not found (?). A box marked in
+  a picture has no head, so on these two bodies its frame is this smaller one for the kinds 4 to 6.
+
+**AF (I).** S1's focus is S-SCENE's own. It now takes the subject LAF has chosen where there is one, else the layer
+under the AF point as before. LAF marks a subject that reaches into the AF target's area as its candidate in slot 0
+(5.6, 5.7; D, X), and the frame list has slot 0's box first; the scene's subject is the one whose box holds that box's
+middle (`mdet.mjs` main_depth). With the AF point on the wall beside a dog, whose body (E143) or head (E146, E147)
+reaches into the area, S1 focuses at the dog's distance; with the setting at another kind it focuses at the wall's, 3 m
+(X). Since 2026-12-27 the AF library itself takes LAF's subject as its area, and the lens follows that area (X,
+hle-gaps/4.4.md 4.4.24); the lab's own choice above is left for `--lv-frames off`.
+
+**What was run.** `test/test_scenesubjects.mjs`: units, and sessions on E143, E146 and E147, each with its control (the
+setting at another kind: no record, no frame, focus on the wall); `--replay` on E143 (the same frame and scene).
+`test_scenephoto.mjs`: units, session and both pages in Chrome, which add and remove a dog with the controls, mark a box
+and carry the mark over a lens change.
+
+**Open.** (1) The network runs only with `--dml net` or `auto` (hle-gaps/4.6.md 4.6.42); else these are boxes the lab
+knows, with no misses and no false ones; how well a camera would recognise the drawings is not known. (2) Where E147
+halves a body's frame. (3) Which object each part is on a camera. (4) A box in a picture has no parts. (5) Closed: U9's
+main and part records are drawn (hle-gaps/4.4.md 4.4.24).

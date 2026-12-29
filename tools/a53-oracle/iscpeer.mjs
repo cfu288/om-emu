@@ -3,7 +3,7 @@
 // This plays MN node(s) 0..3 against the A53 (node 4) over the ISC shared
 // memory + control block + doorbells. It implements isc_start's control-block
 // contract and isc_send / isc_receive's FIFO format exactly as decoded from the
-// A53's iscdrv.ko (see tools/a53-oracle/README.md and docs/hle-gaps.md 4.11.1);
+// A53's iscdrv.ko (see tools/a53-oracle/README.md and docs/hle-gaps/4.11.md 4.11.1);
 // the same encoding is what the MN firmware's own ISC library at 0x6034d018 /
 // 0x50aa324b uses, so this peer is interchangeable with CPU 1's half.
 //
@@ -18,6 +18,7 @@
 // ? unknown. All offsets below are D from iscdrv.ko unless tagged otherwise.
 
 import fs from 'node:fs';
+import { Memblock } from '../../emu/src/lab/memblock.mjs';
 
 // --- Configuration (D, iscdrv.ko .data + the MN table 0x6034d018) -------------
 // .data: drv_lock_id=7, mem_size=0x20000, mem_addr[5]={0x63fe0000 x4,
@@ -65,7 +66,7 @@ export function controlMagic(cfg = CFG) {
 // info block and its reply went nowhere (X). state 0x1000 = owner starting,
 // 0x2000 = running, 0x3000 = refused-if-already (D). A message is {u8 port,
 // u8 len}+payload, len <= 128, port < 48; free = (read - 1 - write) mod size.
-const FIFO_HDR = 12, MSG_MAX = 128, STATE_RUN = 0x2000, STATE_START = 0x1000;
+const FIFO_HDR = 12, MSG_MAX = 128, STATE_RUN = 0x2000;
 
 // A node's receive FIFO: a view over the shared memory at memAddr[node]+off.
 export class Fifo {
@@ -81,9 +82,12 @@ export class Fifo {
   get rd() { return this.m.getU16(this.base + 4); }
   get wr() { return this.m.getU16(this.base + 6); }
   // isc_send: write {port,len}+payload at wr with wrap; advance wr.
-  push(port, payload) {
+  static check(port, payload) {
     if (port >= CFG.channels) throw new Error(`port ${port} >= ${CFG.channels}`);
     if (payload.length > MSG_MAX) throw new Error(`len ${payload.length} > ${MSG_MAX}`);
+  }
+  push(port, payload) {
+    Fifo.check(port, payload);
     const need = payload.length + 2, cap = this.cap;
     let wr = this.wr, rd = this.rd;
     const used = (wr - rd + cap) % cap;
@@ -109,6 +113,12 @@ export class Fifo {
 }
 
 // Memory backends -------------------------------------------------------------
+// The file offset of n bytes at a when they lie in one mapped region, else -1 (the caller then goes byte by byte).
+function spanOffset(map, a, n) {
+  const x = BigInt(a);
+  for (const [base, off, len] of map) if (x >= base && x + BigInt(n) <= base + BigInt(len)) return off + Number(x - base);
+  return -1;
+}
 class BufMem {               // flat buffer with an address->offset map (selftest)
   constructor(bytes) { this.b = Buffer.alloc(bytes); this.map = []; }
   region(addr, off, len) { this.map.push([BigInt(addr), off, len]); }
@@ -123,6 +133,16 @@ class BufMem {               // flat buffer with an address->offset map (selftes
   setU16(a, v) { this.b.writeUInt16LE(v & 0xffff, this._o(a)); }
   getU32(a) { return this.b.readUInt32LE(this._o(a)); }
   setU32(a, v) { this.b.writeUInt32LE(v >>> 0, this._o(a)); }
+  getBytes(a, n) {
+    const o = spanOffset(this.map, a, n);
+    if (o < 0) { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = this.getU8(a + i); return b; }
+    return Buffer.from(this.b.subarray(o, o + n));
+  }
+  setBytes(a, buf) {
+    const o = spanOffset(this.map, a, buf.length);
+    if (o < 0) { for (let i = 0; i < buf.length; i++) this.setU8(a + i, buf[i]); return; }
+    this.b.set(buf, o);
+  }
 }
 // memory-backend-file shared with QEMU; the address->file-offset map MUST match
 // the om-isc device's backend layout (hw/misc/om-isc.c: O_LOCK/O_SCC/O_CB/O_MEM).
@@ -139,6 +159,10 @@ class FileMem {
       [0x97f00c00n, 0x02000, 0x400],    // control block
       [0x63fe0000n, 0x10000, 0x20000],  // shared pool, MN view
       [0x2a3fe0000n, 0x10000, 0x20000], // shared pool, A53 view (same region)
+      [0xa3df4000n, 0x30000, 0x80800],  // isc_file's window, as the records name it (om-isc.c A_FILE)
+      [0x2a3df4000n, 0x30000, 0x80800], // isc_file's window, A53 view (same region)
+      [0xb69ec000n, 0xb1000, 0x72000],  // wifi_remocon's frame window, as the records name it (om-isc.c A_REMO)
+      [0x2b69ec000n, 0xb1000, 0x72000], // wifi_remocon's frame window, A53 view (same region)
     ];
   }
   _o(a) {
@@ -154,6 +178,14 @@ class FileMem {
   setU16(a, v) { const b = Buffer.alloc(2); b.writeUInt16LE(v & 0xffff); this._wr(a, b); }
   getU32(a) { return this._rd(a, 4).readUInt32LE(0); }
   setU32(a, v) { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0); this._wr(a, b); }
+  getBytes(a, n) {
+    if (spanOffset(this.map, a, n) < 0) { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = this.getU8(a + i); return b; }
+    return this._rd(a, n);
+  }
+  setBytes(a, buf) {
+    if (spanOffset(this.map, a, buf.length) < 0) { for (let i = 0; i < buf.length; i++) this.setU8(a + i, buf[i]); return; }
+    this._wr(a, Buffer.from(buf));
+  }
 }
 
 // Per-node receive FIFO: the cb+8 array holds a u16 offset *relative to the
@@ -164,117 +196,20 @@ const FIFO_OFF = [0x20, 0xe0, 0x1a0, 0x260, 0x320]; // within cb (len 0x400)
 const FIFO_CAP = [0xc0, 0xc0, 0xc0, 0xc0, 0xc0];
 
 // The ISC_alloc_mem pool --------------------------------------------------------
-// The 128 KiB shared memory (base memAddr[0]) is a memblock allocator. Its header
-// and free-list live at the pool base and are read by both ends: the A53's
-// iscdrv `memblock_init` (0x34f8) only derives pointers from this header -- it
-// does NOT build the free list -- so the MN side must write a valid pool image
-// first, exactly as the MN library's builder does (0x50aa63c5 + the link helpers
-// 0x50aa5a64 / 0x50aa5a71), or every A53 ISC_alloc_mem/attach fails (the bug this
-// fixes). All offsets are D from those routines and from the allocator read side
-// `memblock_alloc` 0x3558 / `findrun` 0x3250 / `memblock_check` 0x3420.
-//
-// Layout at the pool base (block size = 1<<shift):
-//   +0  u16 shift            (12 -> 4 KiB blocks)
-//   +2  u16 nblocks          (size>>shift; = 0x20 for 128 KiB)
-//   +4  u16 head field       (builder writes ceil(nblocks/32)*4 here; state[4])
-//   +8  link[nblocks], each {u16 lo(prev), u16 hi(next)} -- the free-run list,
-//       a circular doubly-linked list whose sentinel is link[0]
-//   +8 + nblocks*4            bitmap1 (ceil(nblocks/32)*4 bytes): allocated blocks
-//   + bitmap1 + bm            bitmap2 (same size): single-block free-run markers
-// A free run that starts at block i with length L is in the list at link[i]; its
-// length is stored at link[i+1].lo and link[i+L-1].lo when L>1, else bitmap2
-// bit i is set (D, findrun 0x3284..0x32ac, 3358). The first `meta` blocks that
-// hold this header/link/bitmap area are reserved (not in the free list).
-export class Memblock {
-  constructor(mem, base, shift = 12) { this.m = mem; this.base = base; this.shift = shift; }
-  get nblocks() { return this.m.getU16(this.base + 2); }
-  _links() { return this.base + 8; }
-  _link(i) { return this.base + 8 + i * 4; }   // {lo@+0, hi@+2}
-  _lo(i) { return this.m.getU16(this._link(i)); }
-  _hi(i) { return this.m.getU16(this._link(i) + 2); }
-  _setLo(i, v) { this.m.setU16(this._link(i), v); }
-  _setHi(i, v) { this.m.setU16(this._link(i) + 2, v); }
-  _bm1() { return this.base + 8 + this.nblocks * 4; }
-  _bm2() { return this._bm1() + (((this.nblocks + 31) >> 5) << 2); }
-  _bmTest(bm, i) { return (this.m.getU32(bm + (i >> 5) * 4) >>> (i & 31)) & 1; }
-  _bmSet(bm, i) { this.m.setU32(bm + (i >> 5) * 4, this.m.getU32(bm + (i >> 5) * 4) | (1 << (i & 31))); }
-  _bmClr(bm, i) { this.m.setU32(bm + (i >> 5) * 4, this.m.getU32(bm + (i >> 5) * 4) & ~(1 << (i & 31))); }
-  // The run length of the free run that starts at block i (D, findrun 0x3284).
-  _runLen(i) { return this._bmTest(this._bm2(), i) ? 1 : this._lo(i + 1); }
-  // Record a free run [start, start+len) in the list and its length markers.
-  _markRun(start, len) {
-    const bm2 = this._bm2();
-    if (len === 1) { this._bmSet(bm2, start); }
-    else {
-      this._bmClr(bm2, start);
-      this._setLo(start + 1, len);
-      this._setLo(start + len - 1, len);
-    }
-  }
-  _listInsert(i) {                       // insert block i after sentinel link[0]
-    const next = this._hi(0);
-    this._setLo(i, 0); this._setHi(i, next);
-    this._setHi(0, i); this._setLo(next, i);
-  }
-  _listRemove(i) {
-    const prev = this._lo(i), next = this._hi(i);
-    this._setHi(prev, next); this._setLo(next, prev);
-    this._setLo(i, i); this._setHi(i, i);
-  }
-  // Build a fresh, fully-free pool (literal of the MN builder 0x50aa63c5), with
-  // the metadata blocks reserved and one free run over the rest.
-  init(size) {
-    const nblocks = size >> this.shift;
-    const bm = ((nblocks + 31) >> 5) << 2;
-    const hdr = bm + nblocks * 4 + 2 * bm + ((1 << this.shift) - 1) + 8;
-    const meta = hdr >> this.shift;                       // reserved leading blocks
-    for (let o = 0; o < (meta << this.shift); o += 4) this.m.setU32(this.base + o, 0);
-    this.m.setU16(this.base + 0, this.shift);
-    this.m.setU16(this.base + 2, nblocks);
-    this.m.setU16(this.base + 4, bm);
-    for (let i = 0; i < nblocks; i++) { this._setLo(i, i); this._setHi(i, i); } // self loops
-    this._markRun(meta, nblocks - meta);
-    this._listInsert(meta);
-    return meta;
-  }
-  // findrun + split: first free run with length >= need; returns the block index
-  // (D, memblock_alloc 0x3558). Returns -1 if none.
-  _alloc(need) {
-    for (let i = this._hi(0); i !== 0; i = this._hi(i)) {
-      const len = this._runLen(i);
-      if (len >= need) {
-        this._listRemove(i);
-        if (len > need) { const rest = i + need; this._markRun(rest, len - need); this._listInsert(rest); }
-        for (let b = i; b < i + need; b++) this._bmSet(this._bm1(), b);
-        return i;
-      }
-    }
-    return -1;
-  }
-  // ISC_alloc_mem(size): returns {block, nblocks} or null. The A53 handle carries
-  // the block index (0..nblocks) and byte size; the physical address is
-  // poolbase + block*blocksize.
-  alloc(size) {
-    const need = (size + (1 << this.shift) - 1) >> this.shift;
-    const b = this._alloc(need);
-    return b < 0 ? null : { block: b, nblocks: need };
-  }
-  // ISC_free_mem: clear the allocated bits and return the run to the free list.
-  // (No neighbour coalescing -- a dev-oracle simplification; the A53's own
-  // memblock_free does coalesce, but the structures stay valid either way. I.)
-  free(block, nblocks) {
-    for (let b = block; b < block + nblocks; b++) this._bmClr(this._bm1(), b);
-    this._markRun(block, nblocks);
-    this._listInsert(block);
-  }
-}
+// The A53's iscdrv `memblock_init` (0x34f8) only derives pointers from the pool's
+// header -- it does NOT build the free list -- so the MN side must write a valid
+// pool image first, exactly as the MN library's builder does (0x50aa63c5), or every
+// A53 ISC_alloc_mem/attach fails. The structure and the allocator's rules are
+// emu/src/lab/memblock.mjs, which the lab's A53 allocates with too; iscdrv's own
+// side of them is `memblock_alloc` 0x3558, `findrun` 0x3250, `memblock_check` 0x3420.
+export { Memblock };
 
 // The MN peer: owns the control block and nodes 0..3; exchanges with node 4. ---
 export class MnPeer {
   constructor(mem, cfg = CFG) {
     this.m = mem; this.cfg = cfg; this.rxFifo = {};
     this.poolBase = Number(cfg.memAddr[0]);               // MN view of the pool
-    this.pool = new Memblock(mem, this.poolBase, 12);
+    this.pool = new Memblock(mem, this.poolBase);
   }
   // Publish the control block the A53's isc_start verifies, lay out each node's
   // receive FIFO, and initialise the ISC_alloc_mem pool so the A53's alloc/attach
@@ -317,8 +252,8 @@ export class MnPeer {
   freeMem(h) { this.pool.free(h.block, h.nblocks ?? ((h.size + 0xfff) >> 12)); }
   // Read/write the bytes of a shared buffer (so the peer can fill a CGI reply or
   // read what the A53 wrote), by the handle's addr.
-  bufWrite(h, off, buf) { for (let i = 0; i < buf.length; i++) this.m.setU8(h.addr + off + i, buf[i]); }
-  bufRead(h, off, len) { const b = Buffer.alloc(len); for (let i = 0; i < len; i++) b[i] = this.m.getU8(h.addr + off + i); return b; }
+  bufWrite(h, off, buf) { this.m.setBytes(h.addr + off, buf); }
+  bufRead(h, off, len) { return this.m.getBytes(h.addr + off, len); }
 }
 
 // Socket op records (D, isc_socket: receive loop 0x10e48, dispatch 0x11068, one
@@ -396,6 +331,26 @@ export function cgiInfo(buf) {             // parse the A53's info block
   };
 }
 
+// Messages on their way to a node's FIFO, in order: one that finds it full (send answers -4) waits here, and the ones
+// behind it to the same node with it, until flush() finds room.
+export class SendQueue {
+  constructor(send) { this.send = send; this.waiting = []; }
+  // put m = {node, port, buf, ...} at the end; true when it went out at once
+  put(m) {
+    Fifo.check(m.port, m.buf);
+    this.waiting.push(m);
+    this.flush();
+    return !this.waiting.includes(m);
+  }
+  flush() {
+    const full = new Set();
+    this.waiting = this.waiting.filter((m) => {
+      if (!full.has(m.node) && this.send(m) < 0) full.add(m.node);
+      return full.has(m.node);
+    });
+  }
+}
+
 const hx = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join(' ');
 
 // Live mode: drive a running QEMU om-isc device over the shared file + doorbell
@@ -412,11 +367,19 @@ async function live(memPath, sockPath, opts = {}) {
   const t0 = Date.now(), log = [];
   const sock = net.connect(sockPath);
   const ring = () => sock.write(Buffer.from([0]));
-  const tx = (port, buf, why = '') => {
-    const r = peer.send(4, port, buf, ring);
-    log.push({ t: Date.now() - t0, dir: 'mn>a53', port, hex: buf.toString('hex') });
-    console.log(`[peer] TX -> node 4 port ${port} [${hx(buf)}] ret ${r}${why ? '  ' + why : ''}`);
+  // logged when the message is in the FIFO, not when it is asked for: a guest that has not drained the FIFO yet keeps
+  // it waiting (the wifi scenario's first sends are more than one FIFO holds)
+  const line = ({ node, port, buf, why }) => `node ${node} port ${port} [${hx(buf)}]${why ? '  ' + why : ''}`;
+  const out = new SendQueue((m) => {
+    const r = peer.send(m.node, m.port, m.buf, ring);
+    if (r < 0) return r;
+    log.push({ t: Date.now() - t0, dir: 'mn>a53', node: m.node, port: m.port, hex: m.buf.toString('hex') });
+    console.log(`[peer] TX -> ${line(m)}`);
     return r;
+  });
+  const tx = (port, buf, why = '', node = 4) => {
+    const m = { node, port, buf: Buffer.from(buf), why };
+    if (!out.put(m)) console.log(`[peer] waits, the FIFO is full: ${line(m)}`);
   };
   const waiters = [];                       // {port, res}
   const inbox = [];
@@ -430,6 +393,7 @@ async function live(memPath, sockPath, opts = {}) {
       let m; while ((m = peer.rxFifo[n].pop())) {
         log.push({ t: Date.now() - t0, dir: 'a53>mn', node: n, port: m.port, hex: m.data.toString('hex') });
         console.log(`[peer] RX node ${n} port ${m.port} [${hx(m.data)}] (${why})${annotate(m.port, m.data)}`);
+        m.data.node = n;                    // the node the A53 sent it to
         const w = waiters.findIndex((x) => x.port === m.port);
         if (w >= 0) waiters.splice(w, 1)[0].res(m.data); else inbox.push(m);
       }
@@ -444,14 +408,14 @@ async function live(memPath, sockPath, opts = {}) {
       waiters.push(w);
     });
   };
-  sock.on('data', () => drain('doorbell'));
+  sock.on('data', () => { drain('doorbell'); out.flush(); });
   sock.on('connect', () => console.log('[peer] doorbell socket connected'));
   sock.on('error', (e) => console.log('[peer] socket error', e.message));
-  const poll = setInterval(() => drain('poll'), 200);  // fallback if a doorbell raced
+  const poll = setInterval(() => { drain('poll'); out.flush(); }, 200);  // fallback if a doorbell raced
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // Scripted MN->A53 sends: opts.send = [{afterMs, node, port, bytes}]
-  for (const s of opts.send || []) setTimeout(() => tx(s.port, Buffer.from(s.bytes)), s.afterMs);
+  for (const s of opts.send || []) setTimeout(() => tx(s.port, Buffer.from(s.bytes), '', s.node), s.afterMs);
 
   // Socket scenario: the MN as a TCP server through the A53 (ports 3/4): socket,
   // bind 0.0.0.0:PORT, listen, accept (a client inside the guest connects, e.g.
@@ -531,13 +495,228 @@ async function live(memPath, sockPath, opts = {}) {
     }
   };
 
-  const sc = opts.scenario === 'socket' ? sockScenario : opts.scenario === 'cgi' ? cgiScenario : null;
+  // UDP scenario: select (op 12) and recvfrom (op 9) on a datagram socket. The
+  // record layouts are D (isc_socket select 0x123cc, recvfrom 0x11e44; the MN's
+  // select wrapper 0x517ddace): select's +0x10 is a 24-byte ISC handle to a 4 KiB
+  // pool buffer {+0 nfds, +4 readfds[128], +0x84 read flag, +0x88 writefds[128],
+  // +0x108 write flag, +0x10c exceptfds[128], +0x18c except flag, +0x190
+  // timeval}, result at +0x28; recvfrom is recv's record plus +0x20 sockaddr[16]
+  // and +0x30 addrlen, both passed straight to recvfrom(2). The datagrams come
+  // from a second socket through the A53's sendto (op 7), to PORT (default 8098).
+  const udpScenario = async () => {
+    await ready();
+    const PORT = opts.port || 8098; let tag = 0x200;
+    const call = async (rec, what) => { tx(3, rec, what); return next(4, opts.acceptMs || 30000); };
+    const fd = (await call(sockReq.socket(2, 2, 0, tag++), 'socket(AF_INET, SOCK_DGRAM, 0)')).readInt32LE(0x1c);
+    console.log(`[peer] socket -> ${fd}`);
+    console.log(`[peer] bind -> ${(await call(sockReq.bind(fd, sockaddrIn(PORT), 16, tag++), `bind :${PORT}`)).readInt32LE(0x28)}`);
+    const sel = peer.allocMem(4096);
+    const set = (on) => { const s = Buffer.alloc(128); if (on) s[fd >> 3] |= 1 << (fd & 7); return s; };
+    const select = async (rd, wr, ex, sec, what) => {
+      const b = Buffer.alloc(0x198);
+      b.writeUInt32LE(fd + 1, 0);
+      if (rd) { set(true).copy(b, 4); b.writeUInt32LE(0x5eed0084, 0x84); }
+      if (wr) { set(true).copy(b, 0x88); b.writeUInt32LE(0x5eed0108, 0x108); }
+      if (ex) { set(true).copy(b, 0x10c); b.writeUInt32LE(0x5eed018c, 0x18c); }
+      b.writeUInt32LE(sec, 0x190); b.writeUInt32LE(0, 0x194);
+      peer.bufWrite(sel, 0, b);
+      const h = Buffer.alloc(24); h.writeUInt16LE(sel.block, 0); h.writeUInt32LE(4096, 4);
+      const r = await call(sockRecord(SOCK_OPS.select, { 0x10: h }, tag++), what);
+      const a = peer.bufRead(sel, 0, 0x198);
+      console.log(`[peer] select ${what} -> ${r.readInt32LE(0x28)}; handle back [${hx(r.subarray(0x10, 0x28))}]`);
+      console.log(`[peer]   buffer: nfds ${a.readUInt32LE(0)} rd[${fd >> 3}]=${a[4 + (fd >> 3)]} wr[${fd >> 3}]=${a[0x88 + (fd >> 3)]} ex[${fd >> 3}]=${a[0x10c + (fd >> 3)]} tv ${a.readUInt32LE(0x190)}.${a.readUInt32LE(0x194)}`);
+      return r;
+    };
+    await select(true, false, false, 1, '(read, no data yet, 1 s)');
+    await select(false, true, false, 1, '(write only, 1 s)');
+    await select(false, false, true, 1, '(except only, 1 s)');
+    // two datagrams from a second socket through the A53's own sendto (op 7)
+    const fd2 = (await call(sockReq.socket(2, 2, 0, tag++), 'socket (the sender)')).readInt32LE(0x1c);
+    const sout = peer.allocMem(4096);
+    for (const msg of ['hello', 'abc']) {
+      peer.bufWrite(sout, 0, Buffer.from(msg));
+      const r = await call(sockRecord(SOCK_OPS.sendto, { 0x10: fd2, 0x14: sout.addr, 0x18: msg.length, 0x1c: 0, 0x20: sockaddrIn(PORT, '127.0.0.1'), 0x30: 16 }, tag++), `sendto ${msg}`);
+      console.log(`[peer] sendto(${fd2}, ${JSON.stringify(msg)}) -> ${r.readInt32LE(0x34)}`);
+    }
+    await select(true, false, false, 30, '(read, the datagrams queued)');
+    const rin = peer.allocMem(4096);
+    const sa = Buffer.alloc(16, 0xaa);
+    const r = await call(sockRecord(SOCK_OPS.recvfrom, { 0x10: fd, 0x14: rin.addr, 0x18: 8, 0x1c: 0, 0x20: sa, 0x30: 16, 0x34: 0x11223344 }, tag++), 'recvfrom 8 bytes');
+    console.log(`[peer] recvfrom -> +0x20 ${r.readInt32LE(0x20)} sockaddr [${hx(r.subarray(0x20, 0x30))}] +0x30 ${r.readInt32LE(0x30)} +0x34 0x${r.readUInt32LE(0x34).toString(16)}; data ${JSON.stringify(peer.bufRead(rin, 0, 8).toString('latin1'))}`);
+    console.log(`[peer] close -> ${(await call(sockReq.close(fd, tag++), 'close')).readInt32LE(0x14)}`);
+    console.log(`[peer] close -> ${(await call(sockReq.close(fd2, tag++), 'close')).readInt32LE(0x14)}`);
+    console.log('[peer] udp scenario done');
+  };
+
+
+  // isc_olnet scenario: the MN's request helper (MN 0x517dc986) as the peer. Per
+  // request: a 4 KiB pool buffer holding {+0 u32 cmd, +4 u32 len, +8 data} (360
+  // bytes copied), its 24-byte handle on port 20; isc_olnet answers on port 19
+  // with the handle after writing {+0 0x8000, +4 result, +8 len, +0xc data} (32
+  // bytes; cmds 7 and 0x68 add 1446 bytes at +0x20) into the same buffer
+  // (isc_olnet 0x11a60..0x11eec). opts.olnet: [[cmd, hexdata], ...].
+  const olnetScenario = async () => {
+    await ready();
+    for (const [cmd, data] of opts.olnet) {
+      const h = peer.allocMem(4096);
+      const req = Buffer.alloc(360); req.writeUInt32LE(cmd, 0); req.writeUInt32LE(data.length, 4); data.copy(req, 8);
+      peer.bufWrite(h, 0, req);
+      const hd = Buffer.alloc(24); hd.writeUInt16LE(h.block, 0); hd.writeUInt32LE(4096, 4);
+      tx(20, hd, `olnet request cmd 0x${cmd.toString(16)} len ${data.length}`);
+      const r = await next(19, 20000);
+      const ans = peer.bufRead(h, 0, 32);
+      console.log(`[peer] olnet answer cmd 0x${cmd.toString(16)}: +0 0x${ans.readUInt32LE(0).toString(16)} result ${ans.readInt32LE(4)} len ${ans.readUInt32LE(8)} data [${hx(ans.subarray(12, 32))}] (p19 [${hx(r)}])`);
+      log.push({ t: Date.now() - t0, olnet: cmd, answer: peer.bufRead(h, 0, 32 + ((cmd === 7 || cmd === 0x68) ? 1446 : 0)).toString('hex') });
+      peer.freeMem(h);
+    }
+    console.log('[peer] olnet scenario done');
+  };
+
+  // isc_file scenario: the MN's FILEISCAM (MN 0x5089b3f0) as the peer, serving
+  // one file. isc_file sends 32-byte records on port 5 {+0 u16 0, +2 u16 cmd, +4
+  // its record's address (echoed), +8.. args}; the server writes the results in
+  // place, sets +0 to 1 and returns the record on port 6 (MN 0x5089b57f). A GET
+  // uses 19 attributes, 1 size, 2 open, 3 read, 0 close (isc_file 0x12608,
+  // 0x11c08..0x11fa8). Addresses in the records are 0xa3df4000 + offset, the
+  // window om-isc backs (A_FILE).
+  const fileScenario = async () => {
+    const name = opts.fileName || 'C:\\DCIM\\100OLYMP\\P1010001.JPG';
+    const body = Buffer.from(opts.fileBody || 'JPEGDATA-from-the-MN-peer\n');
+    const cstr = (a) => { const b = mem.getBytes(a, 260); const z = b.indexOf(0); return b.subarray(0, z < 0 ? 260 : z).toString('latin1'); };
+    let pos = 0;
+    for (;;) {
+      const r = Buffer.from(await next(5, opts.runMs));
+      const kind = r.readUInt16LE(0), cmd = r.readUInt16LE(2);
+      let what = `kind ${kind} cmd ${cmd}`;
+      if (cmd === 19) { const p = cstr(r.readUInt32LE(8)); const hit = p === name; r.writeUInt32LE(hit ? 0x20 : 0, 0xc); r.writeInt32LE(hit ? 0 : -1, 0x10); what += ` attributes(${JSON.stringify(p)})`; }
+      else if (cmd === 1) { const p = cstr(r.readUInt32LE(8)); r.writeUInt32LE(0, 0xc); r.writeUInt32LE(body.length, 0x10); r.writeInt32LE(p === name ? 0 : -1, 0x14); what += ` size(${JSON.stringify(p)})`; }
+      else if (cmd === 2) { const p = cstr(r.readUInt32LE(8)), m = cstr(r.readUInt32LE(0xc)); r.writeUInt32LE(p === name ? 0x51 : 0, 0x10); pos = 0; what += ` open(${JSON.stringify(p)}, ${JSON.stringify(m)})`; }
+      else if (cmd === 3) { const n = Math.min(r.readUInt32LE(0xc) * r.readUInt32LE(0x10), body.length - pos); mem.setBytes(r.readUInt32LE(8), body.subarray(pos, pos + n)); pos += n; r.writeUInt32LE(n, 0x18); what += ` read(0x${r.readUInt32LE(8).toString(16)}, ${r.readUInt32LE(0xc)}, ${r.readUInt32LE(0x10)}, fp 0x${r.readUInt32LE(0x14).toString(16)}) -> ${n}`; }
+      else if (cmd === 0) { r.writeUInt32LE(0, 0xc); what += ` close(0x${r.readUInt32LE(8).toString(16)})`; }
+      else { console.log(`[peer] file request ${what}: not served`); continue; }
+      r.writeUInt16LE(1, 0);
+      tx(6, r, what);
+    }
+  };
+
+  // wifi scenario: the four daemons /etc/init.d/wifi starts besides isc_socket,
+  // isc_olnet and lighttpd, each on its own ports, driven side by side
+  // (docs/a53-spec.md 9.3; the record layouts are D from the daemons and the MN
+  // callers named there):
+  //   wifi_upnp (24) and wifi_mdns (25): 32-byte records {+0 u16 kind, +2 u16
+  //   result, +4 u16 the node to answer, +8 a 24-byte ISC handle of a 4 KiB pool
+  //   buffer}; the answer is the record with +2 set, on the same port.
+  //   wifi_remocon (port 1 in, 1 / 2 out): 32-byte records {+0 u32 cmd 1 open, 2
+  //   close, 3 frame, ...}; the answer is a separate 32-byte buffer, +0 the result.
+  //   A frame's RTP datagrams are caught by a raw IPPROTO_UDP socket opened
+  //   through isc_socket (ports 3/4), which sees every UDP datagram delivered.
+  //   blebridge (28 in, 28 / 29 out): 56-byte records {+0 u32 cmd, +4 result,
+  //   +8 answer wanted, +0xc 1: answer on 29}.
+  const wifiScenario = async () => {
+    await ready();
+    const handle = (h) => { const b = Buffer.alloc(24); b.writeUInt16LE(h.block, 0); b.writeUInt32LE(h.size, 4); return b; };
+    const timed = async (port, rec, what, ms = 90000) => {
+      const t = Date.now(); tx(port, rec, what);
+      const r = await next(port, ms);
+      return { r, ms: Date.now() - t };
+    };
+    const kindRec = (kind, node, h) => {
+      const r = Buffer.alloc(32, 0x5a);     // +2 and +6..7 marked: what comes back there is the A53's
+      r.writeUInt16LE(kind, 0); r.writeUInt16LE(node, 4); handle(h).copy(r, 8); return r;
+    };
+    const upnp = async () => {
+      const h = peer.allocMem(4096);
+      const b = Buffer.alloc(96); Buffer.from('upnp-string-at-0').copy(b, 0); Buffer.from('upnp-string-at-0x20').copy(b, 0x20);
+      peer.bufWrite(h, 0, b);
+      for (const [kind, node] of [[0, 1], [1, 1], [7, 2], [1, 1]]) {
+        const { r, ms } = await timed(24, kindRec(kind, node, h), `wifi_upnp kind ${kind} node ${node}`);
+        console.log(`[peer] upnp kind ${kind}: node ${r.node} +2 0x${r.readUInt16LE(2).toString(16)} after ${ms} ms [${hx(r)}]`);
+        log.push({ t: Date.now() - t0, upnp: kind, node: r.node, ms, reply: r.toString('hex') });
+      }
+    };
+    const mdns = async () => {
+      const h = peer.allocMem(4096);
+      const b = Buffer.alloc(264); Buffer.from('OM-1-mdns-name').copy(b, 0); b.writeUInt32LE(0x130, 0x100); b.writeUInt32LE(0x7b4, 0x104);
+      peer.bufWrite(h, 0, b);
+      for (const [kind, node] of [[0, 1], [2, 1], [1, 3], [9, 1]]) {
+        const { r, ms } = await timed(25, kindRec(kind, node, h), `wifi_mdns kind ${kind} node ${node}`);
+        console.log(`[peer] mdns kind ${kind}: node ${r.node} +2 0x${r.readUInt16LE(2).toString(16)} after ${ms} ms [${hx(r)}]`);
+        log.push({ t: Date.now() - t0, mdns: kind, node: r.node, ms, reply: r.toString('hex') });
+      }
+    };
+    const remocon = async () => {
+      let tag = 0x300;
+      const call = async (rec, what) => { tx(3, rec, what); return next(4, 30000); };
+      const fd = (await call(sockReq.socket(2, 3, 17, tag++), 'socket(AF_INET, SOCK_RAW, IPPROTO_UDP)')).readInt32LE(0x1c);
+      console.log(`[peer] raw socket -> ${fd}`);
+      const rin = peer.allocMem(4096);
+      const catchOne = async (len) => {
+        const n = (await call(sockReq.recv(fd, rin.addr, len, 0, tag++), `recv ${len} (a datagram with its IP header)`)).readInt32LE(0x20);
+        const d = peer.bufRead(rin, 0, Math.max(n, 0));
+        console.log(`[peer] datagram ${n}: ${hx(d.subarray(20, 28))} | ${hx(d.subarray(28, 28 + 12))} | ${hx(d.subarray(40, 72))}${n > 72 ? ' ...' : ''}`);
+        log.push({ t: Date.now() - t0, datagram: d.subarray(20).toString('hex') });
+        return d;
+      };
+      const rr = (cmd, f = {}) => { const r = Buffer.alloc(32); r.writeUInt32LE(cmd, 0); for (const [o, v] of Object.entries(f)) r.writeUInt32LE(v >>> 0, +o); return r; };
+      const remo = (rec, what) => timed(1, rec, what, 30000);
+      const PORT = opts.port || 50000;
+      let { r } = await remo(rr(1, { 8: PORT, 0xc: 0x7f000001 }), `wifi_remocon open 127.0.0.1:${PORT}`);
+      console.log(`[peer] remocon open: node ${r.node} [${hx(r)}]`); log.push({ t: Date.now() - t0, remocon: 1, node: r.node, reply: r.toString('hex') });
+      // a frame: the data buffer in the pool (its first 12 bytes skipped, then
+      // the extension bytes), the payload in the frame window (om-isc A_REMO)
+      const dbuf = peer.allocMem(4096);
+      peer.bufWrite(dbuf, 0, Buffer.concat([Buffer.alloc(12, 0xee), Buffer.from('EXT-HDR!')]));
+      const pay = Buffer.alloc(3000); for (let i = 0; i < pay.length; i++) pay[i] = i & 0xff;
+      mem.setBytes(0xb69ec080, pay);
+      tx(1, rr(3, { 8: dbuf.addr, 0xc: 20, 0x10: 0xb69ec080, 0x14: 3000, 0x18: 1 }), 'wifi_remocon frame: ext 8, payload 3000, count 1');
+      r = await next(2, 30000);
+      console.log(`[peer] remocon frame: port 2 node ${r.node} [${hx(r)}]`); log.push({ t: Date.now() - t0, remocon: 3, port: 2, node: r.node, reply: r.toString('hex') });
+      for (const len of [20 + 8 + 12 + 8 + 12, 20 + 8 + 12 + 1460, 20 + 8 + 12 + 1460, 20 + 8 + 12 + 68]) await catchOne(len);
+      tx(1, rr(3, { 8: dbuf.addr, 0xc: 20, 0x10: 0xb69ec080, 0x14: 0, 0x18: 2 }), 'wifi_remocon frame: ext 8, payload 0, count 2');
+      r = await next(2, 30000);
+      console.log(`[peer] remocon frame: port 2 [${hx(r)}]`); log.push({ t: Date.now() - t0, remocon: 3, port: 2, node: r.node, reply: r.toString('hex') });
+      for (let i = 0; i < 2; i++) await catchOne(20 + 8 + 12 + 8);
+      tx(1, rr(3, { 8: dbuf.addr, 0xc: 20, 0x10: 0x63fe0000, 0x14: 16, 0x18: 1 }), 'wifi_remocon frame: payload outside the window');
+      r = await next(2, 30000);
+      console.log(`[peer] remocon frame (outside): port 2 [${hx(r)}]`); log.push({ t: Date.now() - t0, remocon: 3, outside: true, reply: r.toString('hex') });
+      ({ r } = await remo(rr(2), 'wifi_remocon close'));
+      console.log(`[peer] remocon close: [${hx(r)}]`); log.push({ t: Date.now() - t0, remocon: 2, reply: r.toString('hex') });
+      ({ r } = await remo(rr(9), 'wifi_remocon cmd 9'));
+      console.log(`[peer] remocon cmd 9: [${hx(r)}]`); log.push({ t: Date.now() - t0, remocon: 9, reply: r.toString('hex') });
+      tx(1, rr(3, { 8: dbuf.addr, 0xc: 20, 0x10: 0xb69ec080, 0x14: 0, 0x18: 1 }), 'wifi_remocon frame after close');
+      r = await next(2, 30000);
+      console.log(`[peer] remocon frame after close: [${hx(r)}]`); log.push({ t: Date.now() - t0, remocon: 3, closed: true, reply: r.toString('hex') });
+    };
+    const ble = async () => {
+      const br = (cmd, arg, want, p29) => { const r = Buffer.alloc(56); r.writeUInt32LE(cmd, 0); r.writeInt32LE(arg, 4); r.writeUInt32LE(want, 8); r.writeUInt32LE(p29, 0xc); r.write('BLEDATA', 0x10); return r; };
+      for (const [cmd, arg, want, p29] of [[1, 0x11, 1, 1], [3, 0x22, 1, 1], [1, 0x33, 1, 0], [2, 0, 1, 1], [1, 0, 0, 1], [20, 0x44, 1, 1]]) {
+        const port = want ? (p29 === 1 ? 29 : 28) : 0;
+        const t = Date.now();
+        tx(28, br(cmd, arg, want, p29), `blebridge cmd ${cmd} +4 ${arg} +8 ${want} +0xc ${p29}`);
+        if (!port) { await sleep(8000); console.log('[peer] ble: no answer wanted'); continue; }
+        const r = await next(port, 30000).catch((e) => null);
+        if (!r) { console.log(`[peer] ble cmd ${cmd}: no answer on ${port}`); log.push({ t: Date.now() - t0, ble: cmd, none: true }); continue; }
+        console.log(`[peer] ble cmd ${cmd}: port ${port} node ${r.node} +4 ${r.readInt32LE(4)} after ${Date.now() - t} ms [${hx(r)}]`);
+        log.push({ t: Date.now() - t0, ble: cmd, port, node: r.node, ms: Date.now() - t, reply: r.toString('hex') });
+      }
+    };
+    const run = (name, f) => f().then(() => console.log(`[peer] ${name} done`), (e) => console.log(`[peer] ${name} stopped: ${e.message}`));
+    await Promise.all([run('upnp', upnp), run('mdns', mdns), run('remocon', remocon), run('ble', ble)]);
+    console.log('[peer] wifi scenario done');
+  };
+
+  const sc = { socket: sockScenario, cgi: cgiScenario, udp: udpScenario, olnet: olnetScenario, file: fileScenario, wifi: wifiScenario }[opts.scenario] ?? null;
   if (sc) sc().catch((e) => console.log(`[peer] scenario stopped: ${e.message}`));
 
   await new Promise((res) => setTimeout(res, opts.runMs ?? 8000));
   clearInterval(poll); sock.destroy();
+  for (const m of out.waiting) {
+    log.push({ t: Date.now() - t0, dir: 'mn>a53', node: m.node, port: m.port, hex: m.buf.toString('hex'), sent: false });
+    console.log(`[peer] not sent, the FIFO stayed full: ${line(m)}`);
+  }
   if (opts.rec) fs.writeFileSync(opts.rec, JSON.stringify(log, null, 1));
   console.log('[peer] done');
+  process.exit(0);                          // a scenario still waiting must not keep run-isc.sh waiting
 }
 
 // Self-test: round-trip a message through the exact FIFO/control-block format. -
@@ -580,7 +759,7 @@ function selftest() {
   eq('FIFO reports full before overrun', n > 0, true);
 
   // 5. The ISC_alloc_mem pool (the format the A53's memblock_alloc reads).
-  const pb = peer.poolBase, pool = peer.pool;             // init'd by initControlBlock
+  const pb = peer.poolBase;                                // init'd by initControlBlock
   eq('pool shift = 12', mem.getU16(pb + 0), 12);
   eq('pool nblocks = 32', mem.getU16(pb + 2), 0x20);
   const h1 = peer.allocMem(16 * 1024);                    // CGIInit's request
@@ -588,6 +767,8 @@ function selftest() {
   eq('alloc addr past the metadata block', h1.addr, pb + (1 << 12)); // block 1
   const h2 = peer.allocMem(4096);
   eq('second alloc -> next free block', h2.addr, pb + (5 << 12));     // block 5
+  // the A53's attach checks an allocated run's length markers (memblock_check)
+  eq('allocated runs keep their lengths (4, 1)', [peer.pool._runLen(h1.block), peer.pool._runLen(h2.block)], [4, 1]);
   // the shared view: a byte the A53 would write in its buffer is seen by the MN.
   peer.bufWrite(h1, 0, Buffer.from('HTTP/1.0 200 OK'));
   eq('shared buffer round-trips', peer.bufRead(h1, 0, 4).toString(), 'HTTP');
@@ -608,6 +789,9 @@ else if (cmd === 'live') {
   // send-spec: afterMs:node:port:hexbytes  e.g. 1500:4:26:0300000010000000
   // scenario=socket drives a TCP server over ports 3/4 live (socket .. accept,
   // recv, send, close); scenario=cgi answers isc_cgi's requests (11/12/13/16);
+  // scenario=file serves isc_file's GETs (5/6); scenario=olnet sends olnet=
+  // requests to isc_olnet (20/19); scenario=wifi drives wifi_upnp (24),
+  // wifi_mdns (25), wifi_remocon (1/2, with isc_socket 3/4) and blebridge (28/29);
   // rec=PATH writes every message to a JSON log; waitFile=PATH waitFor=TEXT
   // starts the scenario when the guest console log shows TEXT.
   const [memPath, sockPath, runMsS, ...rest] = process.argv.slice(3);
@@ -620,9 +804,11 @@ else if (cmd === 'live') {
     else if (s.startsWith('waitFile=')) opts.waitFile = s.slice(9);
     else if (s.startsWith('waitFor=')) opts.waitFor = s.slice(8);
     else if (s.startsWith('cgiDelayMs=')) opts.cgiDelayMs = +s.slice(11);
+    // olnet=CMD[:HEX][,CMD[:HEX]...] the isc_olnet requests (cmd in hex)
+    else if (s.startsWith('olnet=')) opts.olnet = s.slice(6).split(',').map((x) => { const [c, h = ''] = x.split(':'); return [parseInt(c, 16), Buffer.from(h, 'hex')]; });
     else { const [afterMs, node, port, hex] = s.split(':'); opts.send.push({ afterMs: +afterMs, node: +node, port: +port, bytes: hex.match(/../g).map((h) => parseInt(h, 16)) }); }
   }
   live(memPath, sockPath, opts);
 } else {
-  console.log('usage: node iscpeer.mjs selftest | magic | live <mem> <sock> [runMs] [afterMs:node:port:hex | scenario=socket|cgi port=N afterMs=N rec=PATH ...]');
+  console.log('usage: node iscpeer.mjs selftest | magic | live <mem> <sock> [runMs] [afterMs:node:port:hex | scenario=socket|cgi|udp|file|olnet|wifi port=N afterMs=N olnet=CMD[:HEX],... rec=PATH ...]');
 }

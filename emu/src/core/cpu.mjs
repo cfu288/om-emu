@@ -2,26 +2,29 @@
 // and instruction lengths. Every instruction does all of its
 // memory accesses before it writes a register, so a fault leaves the registers as they were; a faulting
 // instruction counts in insns, a code-fetch fault does not.
-import { Fault, MmioFetch, FETCH, cb, ld8, ld16, ld32, st8, st16, st32 } from './mem.mjs';
+import { Fault, MmioFetch, FETCH, table, cb, ld8, ld16, ld32, st8, st16, st32 } from './mem.mjs';
+import { hex8 as hx } from '../util/hex.mjs';
+import { assume, cpuFaults as cpuFaultsMode, A_UNDEF, A_PSWDELAY, A_PSWRSV, A_DIV0, A_DIVOVF, A_UDF_IEEE, A_UDF_FCMP, A_UDF_F2I } from './cpufaults.mjs';
 export { Fault };
 
 export const Z = 1, N = 2, C = 4, V = 8;
 export const D0 = 0, A0 = 4, SP = 8, PC = 9, PSW = 10, MDR = 11, LIR = 12, LAR = 13, FAULT = 14,
   UNDEF = 16, HAZ = 17, HI = 18, UC = 19, UD = 20, UV = 21;
-export const R = new Int32Array(24);
+export const R = table(Int32Array, 24);
 // insns: the 64-bit instruction counter (a Number); irqReq: the hard interrupt request; irqWait: the irq_wait flag;
-// limit: the insn-limit property (0 = none); intc: { level(), accepted(level, pc, insns) } (src/dev/intc.mjs).
+// limit: the insn-limit property (0 = none); intc: { level(), accepted(level, pc, insns), held() } (src/dev/intc.mjs,
+// src/machine.mjs).
 // fault: the Fault that ended the last interp run() (RUN_FAULT), for the machine's stderr line.
 // vectorPage: the high half of an accepted interrupt's vector (execInterrupt; resetCpu sets VECTOR_PAGE, the machine
 // the board's).
-export const S = { insns: 0, irqReq: false, irqWait: false, kick: false, exitReq: false, limit: 1000000, intc: null, fault: null, mutant: 0, vectorPage: 0 };
+export const S = { insns: 0, irqReq: false, irqWait: false, kick: false, limit: 1000000, intc: null, fault: null, mutant: 0, vectorPage: 0 };
 
 export function resetCpu(limit) {
   R.fill(0);
   R[PC] = 0x50000000; R[SP] = 0xA33FF000 | 0;           // reset
-  S.insns = 0; S.irqReq = false; S.irqWait = false; S.kick = false; S.exitReq = false; S.limit = limit; S.intc = null; S.fault = null; S.mutant = 0;
+  S.insns = 0; S.irqReq = false; S.irqWait = false; S.kick = false; S.limit = limit; S.intc = null; S.fault = null; S.mutant = 0;
   S.vectorPage = VECTOR_PAGE;
-  XT = null;
+  XT = null; CV = null; FG = null; PT = null;
 }
 export function cv(a, w) {
   let v = 0;
@@ -60,7 +63,18 @@ export function pswFlags(value, written, undef) {
 }
 export function nz(v) { return (v === 0 ? Z : 0) | (v < 0 ? N : 0); }
 function flags(v, c, o) { R[PSW] = (R[PSW] & ~15) | (v === 0 ? Z : 0) | (v < 0 ? N : 0) | (c ? C : 0) | (o ? V : 0); R[UNDEF] &= ~15; }
-function readFlags(bits, hazard, pc) { if (hazard || (R[UNDEF] & bits)) throw new Fault(6, pc); }
+// A flag read inside the PSW write window or of an undefined flag: fault 6, or in the lenient mode A-CPU-PSWDELAY /
+// A-CPU-UNDEF (cpufaults.mjs): the PSW's value as it stands.
+function readFlags(bits, hazard, pc) {
+  if (hazard && !assume(A_PSWDELAY, pc)) throw new Fault(6, pc);
+  if ((R[UNDEF] & bits) && !assume(A_UNDEF, pc)) throw new Fault(6, pc);
+}
+// A PSW value with a reserved bit (0xC0F0) written by MOV Dm,PSW, OR imm16,PSW or RTI: fault 6, or in the lenient
+// mode A-CPU-PSWRSV: the reserved bits stay 0.
+function pswValue(value, pc) {
+  if (value & 0xc0f0) { if (!assume(A_PSWRSV, pc)) throw new Fault(6, pc); value &= ~0xc0f0; }
+  return value;
+}
 function add(l, r) { const x = (l + r) | 0; flags(x, (l >>> 0) + (r >>> 0) > 0xffffffff, (~(l ^ r) & (l ^ x)) < 0); return x; }
 function sub(l, r) { const x = (l - r) | 0; flags(x, (l >>> 0) < (r >>> 0), ((l ^ r) & (l ^ x)) < 0); return x; }
 function logic(x) { flags(x, false, false); return x; }
@@ -89,8 +103,14 @@ function bitOp(addr, bits, kind) {   // 0 tst 1 set 2 clr
   if (kind === 2) st8(addr, old & ~bits);
   pswFlags((old & bits & 0xff) ? 0 : Z, 15, 0);
 }
+// The registers of a MOVM / CALL / RET mask, in their order on the stack: a list per value of the mask's bits 7..3, made
+// once (every call and return of the firmware asks), not to be changed
+const SAVED = Array.from({ length: 32 }, (_, k) => savedList(k << 3)), LOADED = new Int32Array(11);
 export function savedRegs(mask) {
   if (mask & 7) throw new Fault(4, mask);
+  return SAVED[mask >>> 3 & 31];
+}
+function savedList(mask) {
   const r = [];
   if (mask & 0x80) r.push(D0 + 2);
   if (mask & 0x40) r.push(D0 + 3);
@@ -101,9 +121,9 @@ export function savedRegs(mask) {
 }
 function save(mask, top) { const r = savedRegs(mask); for (let i = 0; i < r.length; i++) st32(top - 4 * (i + 1), R[r[i]]); }
 function restore(mask, top) {
-  const r = savedRegs(mask), v = [];
-  for (let i = 0; i < r.length; i++) v.push(ld32(top - 4 * (i + 1)));
-  for (let i = 0; i < r.length; i++) R[r[i]] = v[i];
+  const r = savedRegs(mask);
+  for (let i = 0; i < r.length; i++) LOADED[i] = ld32(top - 4 * (i + 1));     // (all read before one is set: a load may fault)
+  for (let i = 0; i < r.length; i++) R[r[i]] = LOADED[i];
 }
 // 64-bit multiply high words without BigInt
 export function mulhu(a, b) {
@@ -115,31 +135,41 @@ export function mulhu(a, b) {
 }
 export function mulhs(a, b) { let h = mulhu(a, b); if (a < 0) h = (h - b) | 0; if (b < 0) h = (h - a) | 0; return h; }
 
-// ---- UDF float unit (binary32 RNE, faults on NaN/Inf/subnormal in or out, invalid/overflow/underflow)
+// ---- UDF float unit (binary32 RNE, faults on NaN/Inf/subnormal in or out, invalid/overflow/underflow; in the lenient
+// mode IEEE 754 results instead, A-UDF-IEEE / A-UDF-FCMP / A-UDF-F2I, cpufaults.mjs)
 const FB = new Float32Array(2), FBI = new Int32Array(FB.buffer);
 const MIN_NORMAL = 1.1754943508222875e-38;
+const QNAN = 0x7fc00000;
 export function normalOrZero(v) { const e = (v >>> 23) & 0xff; return e !== 0xff && !(e === 0 && (v & 0x7fffff)); }
 export function udfFloat(nn, dn, dm, pc) {
-  if (!normalOrZero(dn) || !normalOrZero(dm) || (nn === 5 && !(dm & 0x7fffffff))) throw new Fault(1, pc);
+  const special = !normalOrZero(dn) || !normalOrZero(dm) || (nn === 5 && !(dm & 0x7fffffff));
+  if (special && !assume(A_UDF_IEEE, pc)) throw new Fault(1, pc);
   FBI[0] = dn; FBI[1] = dm;
   const x = FB[0], y = FB[1];
   const d = nn === 2 ? x + y : nn === 3 ? x - y : nn === 4 ? x * y : x / y;   // double; exact for +,-,* of f32
   FB[0] = d;                                   // round to binary32 (RNE)
   const r = FBI[0];
+  if (d !== d) return QNAN;                    // only reached lenient (a NaN needs a special operand)
   // overflow -> Inf; underflow (tiny before rounding) or subnormal result -> fault
-  if (!normalOrZero(r) || (d !== 0 && Math.abs(d) < MIN_NORMAL)) throw new Fault(1, pc);
+  if (!special && (!normalOrZero(r) || (d !== 0 && Math.abs(d) < MIN_NORMAL)) && !assume(A_UDF_IEEE, pc)) throw new Fault(1, pc);
   return r;
 }
 function udfFloatToInt(x, pc) {
   const e = (x >>> 23) & 0xff;
   if (e === 0) return 0;
-  if (e === 0xff) throw new Fault(1, pc);
+  if (e === 0xff || (x < 0 && (x & 0x7fffffff) > 0x4f000000)) {
+    if (!assume(A_UDF_F2I, pc)) throw new Fault(1, pc);
+    return 0x7fffffff;
+  }
   if (x >= 0 && x >= 0x4f000000) return 0x7fffffff;
-  if (x < 0 && (x & 0x7fffffff) > 0x4f000000) throw new Fault(1, pc);
   FBI[0] = x; return Math.trunc(FB[0]) | 0;
 }
 function udfCompare(dn, dm, pc) {
-  if (!normalOrZero(dm) || !normalOrZero(dn)) throw new Fault(1, pc);
+  if (!normalOrZero(dm) || !normalOrZero(dn)) {
+    if (!assume(A_UDF_FCMP, pc)) throw new Fault(1, pc);
+    FBI[0] = dm; FBI[1] = dn;
+    if (FB[0] !== FB[0] || FB[1] !== FB[1]) { pswFlags(C, 15, 0); return; }   // unordered
+  }
   FBI[0] = dm; FBI[1] = dn;
   pswFlags((FB[0] === FB[1] ? Z : 0) | (FB[0] < FB[1] ? N : 0), 15, 0);
 }
@@ -167,6 +197,12 @@ export function setCoverage(f) { CV = f; }
 // into the cache, before the slot is filled. null (the default): one test per helper step and per decode.
 export let FG = null;
 export function setFetchGuard(f) { FG = f; }
+// The PSW hook (src/core/maskwin.mjs, src/core/irqhold.mjs): PT(before, after, pc, insns after it, level) at each
+// instruction that writes the whole PSW (rti, mov Dm,PSW, and / or imm16,PSW), once nothing of it can fault, and at each accepted interrupt (its
+// level; null for an instruction). interp.mjs runs those instructions through step() and never inline. null (the
+// default): one test per PSW write, none per other instruction.
+export let PT = null;
+export function setPswTrace(f) { PT = f; }
 
 // ---- step: one instruction, all memory accesses before register writes
 // refetch: an instruction fetched from MMIO (interp.mjs, mem.mjs cbIo): after the translator's reads of every byte the
@@ -283,8 +319,10 @@ export function step(refetch = false) {
           else if (p === 0xfd) {
             const swap = S.mutant === MUT_RTI_SWAP;    // check_irq negative control
             value = (swap ? ld32((R[SP] + 4) | 0) : ld16(R[SP])) & 0xffff; target = ld32(swap ? R[SP] : (R[SP] + 4) | 0);
-            if (value & 0xc0f0) throw new Fault(6, pc);
+            value = pswValue(value, pc);
+            const was = R[PSW];
             R[SP] = (R[SP] + 8) | 0; R[PSW] = value; R[UNDEF] = 0; newHazard = S.mutant === MUT_RTI_WINDOW ? 2 : 0; jump = true;
+            if (PT !== null) PT(was, value, pc, S.insns + 1, null);
           } else throw new Fault(1, pc);
           break;
         default: throw new Fault(1, pc);
@@ -328,20 +366,38 @@ export function step(refetch = false) {
           pswFlags(nz(lo), Z | N, V | C); break;
         }
         case 6: {
+          const n = R[D0 + dst], m = R[D0 + src];
+          // MDR the dividend's sign extension (`ext Dn; div`, the compiler's pair): a 32-bit division
+          if (m !== 0 && R[MDR] === n >> 31 && !(m === -1 && n === -0x80000000)) {
+            R[D0 + dst] = (n / m) | 0; R[MDR] = (n % m) | 0;
+            pswFlags(nz(R[D0 + dst]), Z | N | V, C); break;
+          }
           const dividend = (BigInt(R[MDR]) << 32n) | BigInt(R[D0 + dst] >>> 0);
           const divisor = BigInt(R[D0 + src]);
-          if (divisor === 0n || (dividend === -(1n << 63n) && divisor === -1n)) throw new Fault(6, pc);
-          const q = dividend / divisor, r = dividend % divisor;
-          if (q < -(1n << 31n) || q > (1n << 31n) - 1n) throw new Fault(6, pc);
+          const q = divisor === 0n ? 0n : dividend / divisor;
+          if (divisor === 0n || q < -(1n << 31n) || q > (1n << 31n) - 1n) {   // INT64_MIN / -1 included
+            if (!assume(divisor === 0n ? A_DIV0 : A_DIVOVF, pc)) throw new Fault(6, pc);
+            pswFlags(V, V, Z | N | C); break;    // lenient: V = 1, Dn and MDR kept, N Z C undefined
+          }
+          const r = dividend % divisor;
           R[D0 + dst] = Number(q); R[MDR] = Number(BigInt.asIntN(32, r));
           pswFlags(nz(R[D0 + dst]), Z | N | V, C); break;
         }
         case 7: {
+          const n = R[D0 + dst] >>> 0, m = R[D0 + src] >>> 0;
+          if (m !== 0 && R[MDR] === 0) {                                       // MDR 0 (`clr; mov dX,mdr; divu`): the same
+            const q = Math.floor(n / m);
+            R[D0 + dst] = q | 0; R[MDR] = (n % m) | 0;
+            if (q <= 0x7fffffff) pswFlags(nz(R[D0 + dst]), Z | N | V, C); else pswFlags(nz(R[D0 + dst]), Z | N, C | V);
+            break;
+          }
           const dividend = (BigInt(R[MDR] >>> 0) << 32n) | BigInt(R[D0 + dst] >>> 0);
           const divisor = BigInt(R[D0 + src] >>> 0);
-          if (divisor === 0n) throw new Fault(6, pc);
-          const q = dividend / divisor;
-          if (q > 0xffffffffn) throw new Fault(6, pc);
+          const q = divisor === 0n ? 0n : dividend / divisor;
+          if (divisor === 0n || q > 0xffffffffn) {
+            if (!assume(divisor === 0n ? A_DIV0 : A_DIVOVF, pc)) throw new Fault(6, pc);
+            pswFlags(V, V, Z | N | C); break;    // lenient: V = 1, Dn and MDR kept, N Z C undefined
+          }
           R[D0 + dst] = Number(BigInt.asIntN(32, q)); R[MDR] = Number(BigInt.asIntN(32, dividend % divisor));
           if (q <= 0x7fffffffn) pswFlags(nz(R[D0 + dst]), Z | N | V, C); else pswFlags(nz(R[D0 + dst]), Z | N, C | V);
           break;
@@ -358,14 +414,15 @@ export function step(refetch = false) {
         case 13: if (p > 0xd3) throw new Fault(1, pc); R[MDR] = R[D0 + dst] < 0 ? -1 : 0; break;
         case 14:
           if (p < 0xe4) R[D0 + dst] = R[MDR];
-          else if (p < 0xe8) { if (hazard) throw new Fault(6, pc); R[D0 + dst] = R[PSW] & 0xffff; }
+          else if (p < 0xe8) { if (hazard && !assume(A_PSWDELAY, pc)) throw new Fault(6, pc); R[D0 + dst] = R[PSW] & 0xffff; }
           else throw new Fault(1, pc);
           break;
         case 15:
           switch (p & 3) {
             case 0: if (R[A0 + src] & 3) throw new Fault(3, R[A0 + src]); R[SP] = R[A0 + src]; break;
             case 2: R[MDR] = R[D0 + src]; break;
-            case 3: value = R[D0 + src] & 0xffff; if (value & 0xc0f0) throw new Fault(6, pc);
+            case 3: value = pswValue(R[D0 + src] & 0xffff, pc);
+              if (PT !== null) PT(R[PSW], value, pc, S.insns + 1, null);
               R[PSW] = value; R[UNDEF] = 0; newHazard = 2; break;
             default: throw new Fault(1, pc);
           }
@@ -490,9 +547,9 @@ export function step(refetch = false) {
               if (p === 0xfe) R[SP] = (R[SP] + simm) | 0;
               else if (p === 0xff) { st32(R[SP], next); R[MDR] = next; jump = true; target = (pc + simm) | 0; }
               else if (!wide) {
-                if (hazard) throw new Fault(6, pc);
-                value = p === 0xfc ? R[PSW] & imm : R[PSW] | imm;
-                if (value & 0xc0f0) throw new Fault(6, pc);
+                if (hazard && !assume(A_PSWDELAY, pc)) throw new Fault(6, pc);
+                value = pswValue(p === 0xfc ? R[PSW] & imm : R[PSW] | imm, pc);
+                if (PT !== null) PT(R[PSW], value, pc, S.insns + 1, null);
                 R[PSW] = value; R[UNDEF] &= p === 0xfc ? imm : ~imm; newHazard = 2;
               } else throw new Fault(1, pc);
               break;
@@ -527,14 +584,6 @@ export function step(refetch = false) {
   S.insns++;
 }
 
-export function udfCmpFlags(dn, dm, pc) {
-  if (!normalOrZero(dm) || !normalOrZero(dn)) throw new Fault(1, pc);
-  FBI[0] = dm; FBI[1] = dn;
-  return (FB[0] === FB[1] ? Z : 0) | (FB[0] < FB[1] ? N : 0);
-}
-export function i2f(x) { FB[0] = x; return FBI[0]; }
-export function f2i(x, pc) { return udfFloatToInt(x, pc); }
-
 // ---- execInterrupt: maskable interrupt acceptance at a main-loop visit -------------------------------------------
 // mutant values of the interrupt/UDF negative controls (check_irq), read from S.mutant (the machine's
 // mutant option).
@@ -555,13 +604,16 @@ export function admits(level) {
 }
 // Returns true when accepted. Not an instruction: insns and insn-limit are unaffected. A fault here (misaligned SP:
 // 3, IVAR 0: 1) is thrown with done set (not counted) and stops the continue.
+const lenientFaults = () => cpuFaultsMode() === 'lenient';
 export function execInterrupt() {
   const level = S.intc.level();
   S.irqWait = false;
   const psw = R[PSW];
   if (level < 0 || !(psw & 0x800) || R[HAZ] !== 0) return false;
   if (S.mutant !== MUT_ACCEPT_IM && level >= ((psw & 0x700) >> 8)) return false;
-  if (R[UNDEF] !== 0) { S.irqWait = true; return false; }
+  // undefined flags (A-ACCEPT, ISA spec 11.2) or a pc in the lab's stub code (H-IRQSTUB, 11.6): wait, looking after
+  // every instruction (irq_wait)
+  if (R[UNDEF] !== 0 || S.intc.held()) { S.irqWait = true; return false; }
   const sp = R[SP], pc = R[PC];
   if (sp & 3) { R[FAULT] = 3; const f = new Fault(3, sp); f.done = true; throw f; }
   let ivar;
@@ -572,9 +624,10 @@ export function execInterrupt() {
     f.note = `MN10300 interrupt level ${level} accepted at pc=${hx(pc)}: IVAR${level} (0x${(0x8000 + 4 * level).toString(16).padStart(4, '0')}) is 0, vector not initialised`;
     throw f;
   }
-  // the entry stores are not step()'s stores, so no flash-view fault: the flash view is a ROM region and a store to
-  // it is discarded.
-  const entrySt32 = (a, v) => { if ((a >>> 0) < 0x50000000 || (a >>> 0) >= 0x52000000) st32(a, v); };
+  // strict: the entry stores are not step()'s stores, so no flash-view fault: the flash view is a ROM region and a store
+  // to it is discarded (QEMU's TLB_DISCARD_WRITE, kept for parity). Lenient: they are stores as step()'s, so CPU 0's
+  // page 0x5000 takes them (A-FLASHRAM) and the rest of the flash view faults 2 (FIDELITY 3.6).
+  const entrySt32 = (a, v) => { if (lenientFaults() || (a >>> 0) < 0x50000000 || (a >>> 0) >= 0x52000000) st32(a, v); };
   try {
     entrySt32((sp - 8) | 0, psw & 0xffff);
     entrySt32((sp - 4) | 0, pc);
@@ -584,6 +637,7 @@ export function execInterrupt() {
   R[PSW] = (psw & ~0xf00) | (level << 8);
   R[UNDEF] = 15;
   R[PC] = S.vectorPage | ivar;
+  if (PT !== null) PT(psw, R[PSW], R[PC], S.insns, level);
   S.intc.accepted(level, pc >>> 0, S.insns);
   return true;
 }
@@ -621,6 +675,5 @@ export function limitFault() {
   return new Fault(7, pc);
 }
 // The lines written on every CPU fault (the note, if any, then the trap line), each prefixed with the program name.
-const hx = (v) => '0x' + (v >>> 0).toString(16).padStart(8, '0');
 export const trapLines = (f, pc) => [...(f.note ? [`om-emu: ${f.note}`] : []),
   `om-emu: MN10300 trap reason=${f.code} pc=${hx(pc)} address=${hx(f.addr)}`];

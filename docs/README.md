@@ -10,9 +10,10 @@ or its harness chooses to behave, treat it as the model's assumption, not as har
 | Document | What it covers |
 |---|---|
 | [ROADMAP.md](ROADMAP.md) | what is done, the open items, and the plan: multi-model, the debug API, the emulator's architecture, full-boot LLE, the firmware-patch track, hardware validation |
-| [hle-gaps.md](hle-gaps.md) | what a complete HLE of E143 still lacks below the camera application, block by block (firmware footprint, seam, dependencies, code size and coverage, effort, first step), the order of the work, and the shutter mechanism across bodies |
-| [model-survey.md](model-survey.md) | every body the vendor's updater API serves (32, E100-E147), what each shares with E143 and E144, and where each ported body stands |
+| [hle-gaps.md](hle-gaps.md) | what a complete HLE of E143 still lacks below the camera application, block by block (firmware footprint, seam, dependencies, code size and coverage, effort, first step), the order of the work, and the shutter mechanism across bodies; an index of the chapter files in [hle-gaps/](hle-gaps/), section N.M... in `hle-gaps/N.md` (chapter 4's 4.B... in `hle-gaps/4.B.md`, 4.3.1 to 4.3.13 in `hle-gaps/4.3a.md`) |
+| [model-survey.md](model-survey.md) | every body the vendor's updater API serves (33, E100-E148), what each shares with E143 and E144, and where each ported body stands |
 | [firmware-container.md](firmware-container.md) | fetching firmware from the updater API, the `.BIN` container, its scramble and checksum, the bodies served, repacking and flashing |
+| [image-engine.md](image-engine.md) | the image engine (DSP) emulator ported from fenykl, how a job runs through the firmware, the E-M5 III's jobs 0-10 on it, and the copy job of the PEN-F, E-M5 II and E-M10 II |
 | [mn10300-isa-spec.md](mn10300-isa-spec.md) | the MN10300 base ISA as implemented: the opcode map, semantics, faults, the unknowns that must fault, the lab translator, exceptions and interrupts |
 | [om1-udf-spec.md](om1-udf-spec.md) | the OM-1's user-defined (UDF) instructions: integer multiply and HI, the binary32 float unit, the context unit |
 | [om1-cores-spec.md](om1-cores-spec.md) | the four CPU cores: boot per core, task placement, inter-core traffic, shared resources |
@@ -21,12 +22,15 @@ or its harness chooses to behave, treat it as the model's assumption, not as har
 | [om1-kernel-spec.md](om1-kernel-spec.md) | the uITRON kernel as the lab runs it natively (K-native): control blocks, services, the lab task, interrupts |
 | [om1-vsc-spec.md](om1-vsc-spec.md) | the VSC display compositor: address map, timing, planes, mixing, the lab model, the live-view API, colour management |
 | [om1-imgpro-spec.md](om1-imgpro-spec.md) | the imgpro unit at `0x9c600000` (the image library's unit 7): its driver, register map, request kinds, the fills and the lab's model |
+| [c3d-spec.md](c3d-spec.md) | the C3D vector core at `0x9c200000` on the E-M5 III, the OM-5 and the OM-5 II: its registers, the command lists of the firmware's OpenVG library, the lab's model, its assumptions and what it refuses |
 | [om1-text-spec.md](om1-text-spec.md) | GUI text: resource records, string tables, language loading, fonts, DrawText |
 | [om1-menu-spec.md](om1-menu-spec.md) | menu pages: data, the GUI path, the reference, navigation, the EVF layout, screens beyond the menu |
 | [om1-settings-spec.md](om1-settings-spec.md) | the settings store and the SCPU interface |
-| [om1-subject-spec.md](om1-subject-spec.md) | subject detection: the DML network engine and the PDT / TRC and face engines, the models in the large-data block across bodies, the interface to AF and DISP_FRAME, the seams and a plan |
+| [om1-subject-spec.md](om1-subject-spec.md) | subject detection: the DML network engine and the PDT / TRC and face engines, the models in the large-data block across bodies, the interface to AF and DISP_FRAME, the seams and a plan, and the subjects of the lab's own scene |
 | [om1-scpu-spec.md](om1-scpu-spec.md) | the sub-CPU's own firmware: MCU, image, the MN link from its side, peripherals, RTOS, console, the LLE plan |
 | [om1-input-spec.md](om1-input-spec.md) | keys, dials, switches and touch in the lab: UI_IN, the touch driver, the stand-ins |
+| [mcp.md](mcp.md) | the MCP server (`emu/bin/mcp.mjs`): driving a camera from an AI coding tool, one call at a time |
+| [owner-evidence.md](owner-evidence.md) | for camera owners: pictures and numbers that settle the lab's assumptions, and what not to send |
 | [om1-shutter-spec.md](om1-shutter-spec.md) | what S1, S2 and REC reach in the firmware, the image sensor stand-in (S-SCENE), and the camera application running natively |
 | [e101-boot-spec.md](e101-boot-spec.md) | the E-PM2 (E101) from its reset vector in the boot lab (`emu/src/boot/`): the machine it takes, its devices and stand-ins, its keys, what runs and what to trust |
 
@@ -46,7 +50,7 @@ Load-bearing claims carry a tag:
 - **I**: inference; how strong is said where it matters.
 - **?**: unknown.
 
-Some specs add their own labels: `A-*` and `A1`..`A19` are assumptions the lab makes, `H-*` harness choices, `S-*`
+Some specs add their own labels: `A-*` and `A1`..`A21` are assumptions the lab makes, `H-*` harness choices, `S-*`
 stand-ins for parts of the camera the lab does not run, `U*` and `B*` open questions; each spec lists its labels with
 their evidence.
 

@@ -14,7 +14,7 @@ import { show } from '../src/util/show.mjs';
 const E_OK = 0, E_RSATR = -11, E_PAR = -17, E_ID = -18, E_CTX = -25, E_ILUSE = -28, E_NOEXS = -42, E_QOVR = -43, E_TMOUT = -50;
 const TA_TPRI = 1, TA_WMUL = 2, TA_CLR = 4, TA_INHERIT = 2;
 const TWF_ANDW = 0, TWF_ORW = 1;
-const TMO_POL = 0, TMO_FEVR = -1;
+const TMO_POL = 0;
 const TASK_CODE = 0xA2300200, TASK_STACK = 0xA2320000, ISR_CODE = 0xA2300400, ISR_RESULT = 0xA2300600, TEST_IRQ = 200;
 const PRINTS = { 0x50002F6D: 'printf_x', 0x50002F46: 'printf_d', 0x50002EE6: 'puts', 0x50002DD8: 'puts2' };
 export const SESSIONS = ['kernel-1', 'kernel-5b', 'kernel-5c', 'kernel-6', 'kernel-7', 'kernel-7b'];
@@ -82,7 +82,8 @@ export function kernel1(env, c) {
     c.eq('stand-ins', nk.skipped.map(([s]) => s), ['H-VECINIT', 'K-BOOTSYNC', 'K-IPI', 'kernel start (not run)']);
     c.eq('K-INTC 0x5002cc69 ran on the controller model: 0x99200884, level register of IRQ 325',
       [sim.u32(IRQ.BANKS[0] + 0x884), nk.intc.level(325)], [1, 0]);
-    c.eq('gate (H-IRQGATE)', nk.intc.gate(), [IRQ.GATE_PC, IDLE_DONE]);
+    // the kernel boot opens the gate anywhere PSW admits (ISA spec 11.6)
+    c.eq('gate (acceptAny, H-IRQSTUB)', nk.intc.gate(), [IRQ.GATE_ANY, IDLE_DONE]);
     c.eq('nest/ctx bytes', bytesHex(sim.read(nk.kcb(28), 4)), '00000000');
     const counts = unpack('<30H', sim.read(nk.kcb(56), 60));
     c.eq('kcb[56] first pairs (next free id, static count) tsk/sem/flg/dtq', counts.slice(0, 8), [160, 159, 146, 145, 297, 296, 6, 5]);
@@ -330,8 +331,10 @@ export function kernel7b(env, c) {
     c.eq('presented at level 5 after the test line', nk.intc.present_now(), new Map([[5, TEST_IRQ]]));
     const log = lab.settle(() => null, () => false);
     const [, acc] = nk.intc.accepted(acc0);
-    c.eq('settle log: the CPU accepted once at the idle point, then the signal', log, ['irq', 'signal']);
-    c.eq('accepted (level, pc)', acc.map(([lv, pc]) => [lv, pc]), [[5, IDLE_DONE]]);
+    // the level presented before settle is taken at its twai_sem's first instruction, which the lab task runs with a
+    // task's PSW (H-TASKPSW, kernel.mjs TASK_PSW)
+    c.eq("settle log: the CPU accepted once (at settle's twai_sem), then the signal", log, ['irq', 'signal']);
+    c.eq('accepted (level, pc)', acc.map(([lv, pc]) => [lv, pc]), [[5, runtime(SVC.twai_sem)]]);
     c.eq('presented by the level handler', nk.intc.sync().slice(-1), [TEST_IRQ]);
     c.eq('handler isig_sem result; B ran to ext_tsk; lab task running',
       [unpack('<i', sim.read(ISR_RESULT, 4))[0], TTS[lab.state(b)] ?? null, TTS[lab.state(lab.tid)] ?? null],

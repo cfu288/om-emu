@@ -5,23 +5,23 @@
 import * as K from './kernel.mjs';
 import { HLE, DATA, DATA_END, FirmwareError, disasm, install_core_index, runtime, where, cat } from './hle.mjs';
 import { RTOS, Kernel } from './rtos.mjs';
-import { EngineError, ValueError, LabError } from './errors.mjs';
+import { EngineError, ValueError, RuntimeError, LabError } from './errors.mjs';
 import { show } from '../util/show.mjs';
 import { pack, unpack } from '../util/bytes.mjs';
 import { hexDigits as fx } from '../util/hex.mjs';
-import { gui_palette } from './osdfmt.mjs';
-import { A, ON_LAB_MODEL, IMAGE_BASE, MODEL_INFO, fact } from '../fw/model.mjs';
-import { CTORS_E143 } from '../fw/facts.mjs';
+import { gui_palette, ERRORS } from './osdfmt.mjs';
+import { A, ON_LAB_MODEL, IMAGE_BASE, fact } from '../fw/model.mjs';
+import { CTORS_E143 } from '../fw/facts-const.mjs';
 import { BOARD } from '../fw/board.mjs';
 
 export { EngineError };
-export const MM_CTORS = [A(0x50533B80), A(0x50533D1E), A(0x50533EBF), A(0x5053405E), A(0x50534202), A(0x505343B8), A(0x5053454A),
+const MM_CTORS = [A(0x50533B80), A(0x50533D1E), A(0x50533EBF), A(0x5053405E), A(0x50534202), A(0x505343B8), A(0x5053454A),
   A(0x505346C1), A(0x50534883), A(0x50535769), A(0x50535D3B), A(0x50535D7F), A(0x50535EBA), A(0x50535FE7), A(0x50536482)];
 // The image's static constructor list for the memory managers (run-time pointers), which MM_CTORS lists for E143; a
 // later model's list differs in length (E147 has 13), so the lab runs the image's own: the first of the modules'
 // constructor tables as the module loader runs them, with its count (src/fw/facts.mjs ctorTables: E143's module 2,
 // E122's module 3, whose table the map did not place, D; each ended by 0xFFFFFFFF after its count)
-export const MM_CTOR_TABLE = A(0x60714E78);
+const MM_CTOR_TABLE = A(0x60714E78);
 export function mm_ctors(image) {
   const [[table, n]] = fact('ctors', CTORS_E143), out = [];
   if (ON_LAB_MODEL && table !== MM_CTOR_TABLE) throw new Error('mm_ctors: the E143 table is not MM_CTOR_TABLE');
@@ -30,31 +30,43 @@ export function mm_ctors(image) {
   return out;
 }
 export const OSDDRAW_INIT = A(0x510126F1), EXEC_START = A(0x5101393F), EXEC_END = A(0x5101395B), DISPATCH = A(0x5101121F);
-export const EXEC_RECT = A(0x51012B5D), GPI_DRAW_OSD_RECTANGLE = A(0x510BCEBA), GPI_DRAW_OSD_LINE = A(0x510BCDAF);
-export const GPI_DRAW_OSD_BLOCK_COPY = A(0x510BD0B7), GPI_DRAW_BITMAP = A(0x510BD223), GPI_SET_PALETTE = A(0x510BCB4F);
+const EXEC_RECT = A(0x51012B5D);
+export const GPI_DRAW_OSD_RECTANGLE = A(0x510BCEBA);
+const GPI_DRAW_OSD_LINE = A(0x510BCDAF);
+const GPI_DRAW_OSD_BLOCK_COPY = A(0x510BD0B7);
+export const GPI_DRAW_BITMAP = A(0x510BD223), GPI_SET_PALETTE = A(0x510BCB4F);
 export const ENGINE_ISR = A(0x51011636);
-export const DRV_OPEN = A(0x62B26500), DRV_BUSY = A(0x62B26502), DRV_MODE = A(0x62B26504), DRV_POINTER = A(0x62B2650C), DRV_COUNT = A(0x62B26510);
-export const DRV_CMDBUF = A(0x62B265D0), REGISTRY = A(0x62B26528), KIND3_RECORD = A(0x62B265C0), LAYER_TABLE = A(0x613286C4);
+const DRV_OPEN = A(0x62B26500), DRV_BUSY = A(0x62B26502);
+export const DRV_MODE = A(0x62B26504);
+const DRV_POINTER = A(0x62B2650C), DRV_COUNT = A(0x62B26510);
+export const DRV_CMDBUF = A(0x62B265D0), REGISTRY = A(0x62B26528), KIND3_RECORD = A(0x62B265C0);
+const LAYER_TABLE = A(0x613286C4);
 export const PALETTE_ARRAYS = { 0: A(0x62B275E1), 1: A(0x62B26DE1), 2: A(0x62B265E1) };
-export const ENGINE_SURFACE = A(0xB72AB800), CMDBUF = A(0xB729B800), CMDBUF_SIZE = 0x10000;
+const ENGINE_SURFACE = A(0xB72AB800);
+export const CMDBUF = A(0xB729B800);
+const CMDBUF_SIZE = 0x10000;
 export const IRQ_ENGINE = BOARD.intc.irq_osd_engine;   // E143 310 (src/fw/board.mjs)
-export const ENGINE = 0x9BC00000, DEBUG = 0x8E000000;
-export const DBG_MAGIC = 0x00, DBG_ERR_TOTAL = 0x08, DBG_IRQ_LINE = 0x0C, DBG_STARTS = 0x18;
-export const DBG_CMDS_EXECUTED = 0x1C, DBG_FIFO_WORDS = 0x20, DBG_LUT_ADDR = 0x24, DBG_EXEC_TOTAL = 0x2C;
-export const DBG_VERSION = 0x04, DBG_KEY_MODE = 0x30, DBG_KEY_HITS = 0x34;
-export const KEY_MODES = new Map([['refuse', 0], ['skip', 1], ['write', 2]]);
-export const DBG_GUARD = 0x40, DBG_ERR_RING = 0x100, DBG_EXEC_LOG = 0x1000, ERR_SLOTS = 64, EXEC_SLOTS = 256;
-// ERRORS: the engine model's error names (src/dev/engine.mjs)
-export const ERRORS = ['NONE', 'REG_UNKNOWN', 'REG_READ_UNUSED', 'START_MODE', 'TRIGGER', 'FIFO_OVERFLOW', 'LIST_NO_END',
-  'OPCODE_UNKNOWN', 'OPCODE_UNMODELED', 'WORD_BITS', 'DEPTH', 'COLOR_HIGH', 'SIZE_4096', 'DMA_RANGE', 'GUARD',
-  'COPY_OVERLAP', 'BMP_FORMAT', 'BMP_SCALE', 'BMP_LUT', 'BMP_TOKEN', 'BMP_TRANSPARENCY', 'SEQUENCE', 'DEBUG_CPU_WRITE'];
+const ENGINE = 0x9BC00000;
+export const DEBUG = 0x8E000000;
+const DBG_MAGIC = 0x00;
+export const DBG_ERR_TOTAL = 0x08;
+const DBG_IRQ_LINE = 0x0C, DBG_STARTS = 0x18;
+const DBG_CMDS_EXECUTED = 0x1C, DBG_FIFO_WORDS = 0x20, DBG_LUT_ADDR = 0x24, DBG_EXEC_TOTAL = 0x2C;
+const DBG_VERSION = 0x04, DBG_KEY_MODE = 0x30, DBG_KEY_HITS = 0x34;
+const KEY_MODES = new Map([['refuse', 0], ['skip', 1], ['write', 2]]);
+const DBG_GUARD = 0x40;
+export const DBG_ERR_RING = 0x100;
+const DBG_EXEC_LOG = 0x1000;
+export const ERR_SLOTS = 64, EXEC_SLOTS = 256;
+// ERRORS: the engine model's error names (src/dev/engine.mjs), defined once in osdfmt.mjs
+export { ERRORS };
 
 export class EngineDebug {
   constructor(sim) {
     this.sim = sim;
     let magic;
     try { magic = sim.u32(DEBUG + DBG_MAGIC); } catch (e) {
-      if (e?.name === 'RuntimeError') throw new FirmwareError(`the machine has no OSD engine debug window (${e.message})`);
+      if (e instanceof RuntimeError) throw new FirmwareError(`the machine has no OSD engine debug window (${e.message})`);
       throw e;
     }
     if (magic !== 0x4544534F) throw new FirmwareError(`OSD engine debug window magic 0x${fx(magic, 8)}: not emu's OSD engine model`);
@@ -143,7 +155,7 @@ export const KIND3_AREA = GUI.kind3;
 // MENU), which a guard of one record refused (GUARD), leaving the menu over the shooting screen's last frame (X)
 export const GUI_GUARDS = [...GUI.banks.flatMap(([base, size, count]) => Array.from({ length: count }, (_, e) => [(base + e * size) >>> 0, (count - e) * HEIGHT])), KIND3_AREA];
 export const NRECORDS = EXPECTED_RECORDS.length;
-export const KN_LAB_PRI = 60, KN_TASKS = [A(0x50023A0C), A(0x501C6D8C)];
+const KN_LAB_PRI = 60, KN_TASKS = [A(0x50023A0C), A(0x501C6D8C)];
 
 // OSD_DEFAULTS.kernel: the kernel a lab built without one runs on (check_display, check_liveview and check_text set
 // it from --kernel)
@@ -162,7 +174,7 @@ export class OsdLab extends HLE {
     this.kernel.add_source(IRQ_ENGINE, () => this.engine.irq_line() !== 0);
     install_core_index(this.sim, cpu);
     this.data = DATA;
-    for (const ctor of mm_ctors(this.image)) this.calls(ctor);
+    if (!env.nativeLoader) for (const ctor of mm_ctors(this.image)) this.calls(ctor);   // (src/lab/loader.mjs)
     // H-MMINIT: a build whose boot chain calls a module init of its own at stage 3 (src/fw/facts.mjs mmInit, fact
     // mm_init: the E118 family's, which sets up the slot managers the application's property reads reach), which the
     // lab's start, ending the init task, skips: natively here
@@ -221,12 +233,22 @@ export class OsdLab extends HLE {
     const [opened, busy, mode] = unpack('<HHH', this.sim.read(DRV_OPEN, 6));
     return { open: opened, busy, mode, pointer: this.sim.u32(DRV_POINTER), count: this.sim.u32(DRV_COUNT) };
   }
+  // A scratch ring over DATA..DATA_END (1 MiB): an allocation that does not fit past the last one starts over at DATA.
+  // The wrap is relied on: the callers (the drawing calls' requests, the GUI's and play's packets and strings) use
+  // their block for the native call they build and keep no pointer to it, and a long play session can allocate more
+  // than the region holds. A block must not outlive the next MiB of allocations; one larger than the region is refused.
   alloc(data, align = 64) {
+    const address = this.reserve(data.length, align);
+    this.sim.write(address, data);
+    return address;
+  }
+  // ... the block alone, for one who writes it inside another core's turn (cpu2.mjs add_stops: by the stop's api)
+  reserve(length, align = 64) {
     const up = (v) => Math.ceil(v / align) * align;
     let address = up(this.data);
-    if (address + data.length > DATA_END) address = up(DATA);
-    this.sim.write(address, data);
-    this.data = address + data.length;
+    if (address + length > DATA_END) address = up(DATA);
+    if (address + length > DATA_END) throw new LabError(`alloc: ${length} bytes do not fit the lab's scratch region of ${DATA_END - up(DATA)}`);
+    this.data = address + length;
     return address;
   }
   clear(buffer) { const s = this.surfaces[buffer]; this.sim.write(s.base, new Uint8Array(s.stride * s.height)); }
@@ -284,18 +306,19 @@ export class OsdLab extends HLE {
       ...errlog.map(([code, , , caller]) => `error log 0x${fx(code, 8)} from ${caller}`)].join('; '));
   }
   _abandon(error, errors_before, delivered) {
+    const note = (s) => { if (typeof error?.addNote === 'function') error.addNote(s); };
     try {
       const result = this.call(EXEC_END).d0 & 0xFFFF;
-      error.addNote(`drawing() body raised; exec_end returned 0x${result.toString(16)}, driver ${show(this.driver())}`);
+      note(`drawing() body raised; exec_end returned 0x${result.toString(16)}, driver ${show(this.driver())}`);
     } catch (closeError) {
       if (!(closeError instanceof LabError)) throw closeError;
-      error.addNote(`drawing() body raised; exec_end then failed too: ${closeError.message}`);
+      note(`drawing() body raised; exec_end then failed too: ${closeError.message}`);
     }
     this.isr_runs += this.kernel.delivered.length - delivered;
     const errors = this.engine.errors(), total = this.engine.error_total();
-    if (total) error.addNote(`engine errors in the abandoned frame (${total}): ` + errors.map(format_error).join('; '));
+    if (total) note(`engine errors in the abandoned frame (${total}): ` + errors.map(format_error).join('; '));
     const errlog = this.kernel.errors.slice(errors_before);
-    if (errlog.length) error.addNote('firmware error log in the abandoned frame: ' + errlog.map(([code, , , caller]) => `0x${fx(code, 8)} from ${caller}`).join('; '));
+    if (errlog.length) note('firmware error log in the abandoned frame: ' + errlog.map(([code, , , caller]) => `0x${fx(code, 8)} from ${caller}`).join('; '));
     this.engine.clear();
     this.errlog_seen = this.kernel.errors.length;
   }

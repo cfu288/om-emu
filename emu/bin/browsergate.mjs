@@ -20,7 +20,7 @@
 //   and no error event from a page's Worker (web/page.mjs events).
 // The drop of a .BIN is sitegate's (Chrome's Input.dispatchDragEvent; classic WebDriver has no file drop). Screenshots
 // go to emu/out/web/<browser>/. On the lab model only (src/fw/model.mjs LAB_MODEL).
-//   node emu/bin/browsergate.mjs [--browser firefox|webkit|all] [--bin FILE] [--other CODE|none] [--other-bin FILE]
+//   node emu/bin/browsergate.mjs [--browser firefox|webkit|webkit-storage|all] [--bin FILE] [--other CODE|none] [--other-bin FILE]
 //                                [--driver PATH] [--binary PATH] [--prefix /om-emu/] [--keep]
 // --bin: E143's .BIN (default $OM_BIN, else $OM_FW_DIR/<its name>); --other-bin: the other body's (default
 // $OM_FW_DIR/<its name>); missing: exit 2. --driver, --binary: the driver and browser executables (with one
@@ -28,18 +28,30 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { MODEL, MODEL_INFO, LAB_MODEL, ON_LAB_MODEL } from '../src/fw/model.mjs';
 import { MODELS } from '../src/fw/models.mjs';
 import { buildSite, serveSite } from './site.mjs';
 import { startBrowser, BROWSERS, KEYS } from '../host/webdriver.mjs';
+import { KEEP_SENT } from '../host/chrome.mjs';
+import { parseArgs } from '../checks/lib/args.mjs';
+import { exitFor } from '../checks/lib/env.mjs';
 
-const EMU = path.resolve(new URL('..', import.meta.url).pathname);
-const argv = process.argv.slice(2);
-const opt = (k, d = null) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
+const EMU = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+let args;
+try {
+  args = parseArgs('browsergate.mjs', process.argv.slice(2), [{ opt: '--browser', type: 'str', metavar: 'firefox|webkit|webkit-storage|all' },
+    { opt: '--bin', type: 'path', metavar: 'FILE' }, { opt: '--other', type: 'str', metavar: 'CODE|none' }, { opt: '--other-bin', type: 'path', metavar: 'FILE' },
+    { opt: '--driver', type: 'path', metavar: 'PATH' }, { opt: '--binary', type: 'path', metavar: 'PATH' }, { opt: '--prefix', type: 'str', metavar: '/NAME/' },
+    { opt: '--keep', type: 'flag' }]);
+} catch (e) { process.exit(exitFor('browsergate.mjs', e)); }
+const opt = (k, d = null) => args[k.slice(2).replaceAll('-', '_')] ?? d;
 const fwFile = (name) => (process.env.OM_FW_DIR ? path.resolve(process.env.OM_FW_DIR, name) : null);
-const BIN = path.resolve(opt('--bin', process.env.OM_BIN || fwFile(MODEL_INFO.bin) || ''));
+const binArg = opt('--bin', process.env.OM_BIN || fwFile(MODEL_INFO.bin) || '');
+const BIN = binArg ? path.resolve(binArg) : '';
 const OTHER = opt('--other', 'E144');
-const OTHER_BIN = OTHER === 'none' ? null : path.resolve(opt('--other-bin', fwFile(MODELS[OTHER]?.bin ?? '') || ''));
+const otherBinArg = OTHER === 'none' ? '' : opt('--other-bin', fwFile(MODELS[OTHER]?.bin ?? '') || '');
+const OTHER_BIN = OTHER === 'none' ? null : (otherBinArg ? path.resolve(otherBinArg) : '');
 const PREFIX = opt('--prefix', '/om-emu/');
 const WHICH = opt('--browser', 'all');
 const LIST = WHICH === 'all' ? Object.keys(BROWSERS) : [WHICH];
@@ -55,7 +67,7 @@ const usage = (m) => { console.error(`browsergate: ${m}`); process.exit(2); };
 if (!ON_LAB_MODEL) usage(`the gate runs on ${LAB_MODEL} only (OM_EMU_MODEL is ${MODEL})`);
 if (!/^\/[\w.-]+\/$/.test(PREFIX)) usage(`--prefix must look like /name/ (${PREFIX})`);
 for (const b of LIST) if (!BROWSERS[b]) usage(`--browser: ${b} is not one of ${Object.keys(BROWSERS).join(', ')}, all`);
-if (LIST.length > 1 && (argv.includes('--driver') || argv.includes('--binary'))) usage('--driver and --binary need one --browser');
+if (LIST.length > 1 && (args.driver !== undefined || args.binary !== undefined)) usage('--driver and --binary need one --browser');
 if (!fs.existsSync(BIN) || !fs.statSync(BIN).isFile()) usage(`no firmware .BIN (${BIN || 'set --bin, OM_BIN or OM_FW_DIR'})`);
 if (OTHER !== 'none') {
   if (!MODELS[OTHER] || OTHER === LAB_MODEL) usage(`--other: ${OTHER} is not another model of src/fw/models.mjs`);
@@ -71,7 +83,7 @@ let session = null;
 const cleanup = () => {
   session?.kill();
   server.close();
-  if (argv.includes('--keep')) console.log(`kept ${TMP}`); else fs.rmSync(TMP, { recursive: true, force: true });
+  if (args.keep) console.log(`kept ${TMP}`); else fs.rmSync(TMP, { recursive: true, force: true });
 };
 process.on('exit', cleanup);
 for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) process.on(sig, () => { process.exit(code); });
@@ -81,7 +93,7 @@ const READY = `!!window.__playPage && !!window.__player && document.readyState =
 const SHOOTING = `(() => { const p = window.__playPage, s = p && p.status, d = p && p.drawn; return s && d && s.phase === 'running' && s.gui_name === ${JSON.stringify(SHOOT_NAME)} && d.seq >= 1 ? { gui: s.gui, gui_name: s.gui_name, seq: d.seq, lab_s: s.lab_ns / 1e9, fwstatus: document.getElementById('fwstatus').textContent } : null; })()`;
 const STATE = `(() => { const p = window.__playPage, s = p && p.status, d = p && p.drawn, pl = window.__player; return { phase: s && s.phase, gui: s && s.gui, gui_name: s && s.gui_name, error: s && s.error, seq: d && d.seq, lab_s: s && s.lab_ns / 1e9, fw: document.getElementById('fwstatus').textContent, ovl: document.getElementById('ovl').textContent, events: pl ? pl.events.filter((e) => e.type === 'error' || e.type === 'boot-failed').map((e) => e.message) : null, sent: pl ? pl.sent.slice(-3) : null, log: pl ? pl.log.slice(-3) : null }; })()`;
 // the drawn canvas equals the RGBA the Worker sent for the frame it shows
-const CANVAS = `(() => { const p = window.__playPage, f = window.__player.frame, d = p.drawn; if (!d || !f || d.seq !== f.seq) return null; const c = p.canvasSha16(); return { seq: d.seq, canvas: c, sent: f.rgba_sha16, w: f.w, h: f.h }; })()`;
+const CANVAS = `(() => { const p = window.__playPage, f = window.__player.frame, d = p.drawn; if (!d || !f || d.seq !== f.seq || !f.rgba_sha) return null; const c = p.canvasSha16(); return { seq: d.seq, canvas: c, sent: f.rgba_sha, w: f.w, h: f.h }; })()`;
 const ERRORS = `window.__player ? window.__player.events.filter((e) => e.type === 'error').map((e) => e.message + (e.stack ? ' ' + e.stack.slice(0, 600) : '')) : []`;
 
 async function runBrowser(name) {
@@ -125,6 +137,7 @@ async function runBrowser(name) {
     await shot('player-help');
 
     // ---- the .BIN through the file input, to the shooting screen; the canvas against the frame the Worker sent
+    await S.exec(`return ${KEEP_SENT};`);
     await S.sendKeys(await S.find('#fwfile'), BIN);
     const first = await shooting('from the file input');
     if (!first) return;
@@ -177,10 +190,10 @@ async function runBrowser(name) {
     }
 
     // ---- LV (V) to the EVF and back: the screen's layout class and the canvas follow the frames' device, the EVF's
-    // 1600 x 1200 canvas read back equal to the Worker's RGBA. First 1.5 lab s past S2's picture: the lab's switch
-    // stops the session when LV comes in the about 0.2 lab s after the rec view where E143's GUI has shown panel 0 and
-    // not yet the shooting screen's panel 10 (docs/ROADMAP.md, Debug API follow-ups item 7), and the Card panel's
-    // read can leave the lab there
+    // 1600 x 1200 canvas read back equal to the Worker's RGBA. First 1.5 lab s past S2's picture: until 2026-11-16 the
+    // lab's switch stopped the session when LV came in S2's rec view, where the GUI shows panel 0 (docs/ROADMAP.md,
+    // Debug API follow-ups item 7), and the Card panel's read can leave the lab there; the wait is kept, the gate not
+    // run again since the fix
     if (shot1 && !await S.until(`window.__playPage.status.lab_ns > ${shot1.lab_ns + 1.5e9}`, 60000)) fail(`the lab 1.5 s past S2: ${JSON.stringify(await state()).slice(0, 600)}`);
     for (const dev of ['evf', 'tft']) {
       await S.key('v');
@@ -199,7 +212,7 @@ async function runBrowser(name) {
 
     // ---- a second page from the OPFS cache the first one filled, where the browser keeps one (CACHES); where it does
     // not, the first page said why and the second offers no cache and says so
-    await S.navigate(BASE + 'web/index.html');
+    await S.navigate(BASE + 'web/index.html?card=0');
     if (CACHES[name]) {
       const cached = await S.until(`${READY} && !document.getElementById('fwcache').disabled ? document.getElementById('fwstatus').textContent : null`, 60000);
       if (!cached) fail(`the second page offers no cached firmware: ${JSON.stringify(await state()).slice(0, 600)}`);

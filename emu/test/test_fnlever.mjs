@@ -1,4 +1,4 @@
-// The Fn lever and the AF mode in the default session (docs/hle-gaps.md 4.3.8; E143, control camapp 1):
+// The Fn lever and the AF mode in the default session (docs/hle-gaps/4.3a.md 4.3.8; E143, control camapp 1):
 //   fnLeverSession  the idle image has the lever at API_LEVER_SW_1 (the lever read 0), the factory lever function
 //                  (MODE_LEVER_SWITCH_TYPE 4) and MODE_AF_CHANGE 0, the S-AF bank; S-SEQSTANDBY answers
 //                  OlyHfwOpeShoot's standby gate from the start, and only the gate (the lab's own call of the phase
@@ -17,9 +17,15 @@
 //                  lever sends to S-TRAACK
 //   fnLeverUnits   (firmware-free, bin/test-pure.mjs) HALF_AF's rule on a stub lab, every branch of the sequence parts'
 //                  test 0x50ccef3c: S-AF with MODE_HALF_RELEASE_AF_SAF, the store's MODE_FOCUS 11 or 12 with
-//                  MODE_START_STAR_AF, C-AF with MODE_HALF_RELEASE_AF_CAF, MF and any other mode; S-SEQSTANDBY's rest
-//                  test (no shutter stage held, no release callback pending, no recording)
+//                  MODE_START_STAR_AF, C-AF with MODE_HALF_RELEASE_AF_CAF, MF and any other mode, with E143's ids and
+//                  with E146's and E147's (src/fw/ports.mjs FACTS half_af, the rule halfAf's reads; E147's settings
+//                  1961, 1962 and 2120, docs/hle-gaps/4.1.md 4.1.24), and a body without them (every S1 an AF); the AF
+//                  lock mode of the bodies before E148 with E134's and E139's ids (docs/model-survey.md finding 200):
+//                  each value of the two lock settings and of the starry sky AF's, the half release setting, MF;
+//                  S-SEQSTANDBY's rest test (no shutter stage held, no release callback pending, no recording)
 //   node emu/test/test_fnlever.mjs [lever|sequence|units]
+import { partNamed } from './testrun.mjs';
+
 const h8 = (v) => '0x' + (v >>> 0).toString(16).padStart(8, '0');
 
 // The lever read (OlyHfwOpeCamCom 0x50abdd4b: 0 API_LEVER_SW_1, 1 API_LEVER_SW_2), the property getter and the
@@ -34,11 +40,11 @@ const LEVER_TYPE = 534, AF_CHANGE = 535, FOCUS_STILL = 289, FOCUS_CHANGE_STILL =
 const LEVER_MODE2 = 4, STORE_SAF = 0, STORE_MF = 2, PROP_SAF = 0, PROP_MF = 1;
 // the shared take status's word 0 (getter 0x50ab5716) and the take information's isFocus (camapp.mjs TAKE_STATUS_SET)
 const TAKE_STATUS_GET = 0x50AB5716, TAKE_IS_FOCUS = 0x62AF6E28, SEQ_READY = 2, SEQ_READY_FINISH = 4;
-// S-SCENE's AF point on the signpost at 1.5 m (test_scene.mjs), and a distance set by hand
-const AF_POINT = [0.72, 0.35], SIGNPOST_M = 1.5, HAND_M = 5;
+// the distance of S-SCENE's chart, put nearer than its preset's, and one set by hand
+const CHART_M = 1.5, HAND_M = 5;
 // the sequence parts' StartFocus sender, the builder of TRA 1323 it calls where its test passes, READY's phase and
 // the phase after it once S-TAKERDY's take-ready event (794) is taken there, which S1 down reaches in camapp 3 since
-// S-TAKERDY (X: 102 with S-TAKERDY off; docs/hle-gaps.md 4.1.12)
+// S-TAKERDY (X: 102 with S-TAKERDY off; docs/hle-gaps/4.1.md 4.1.12)
 const START_FOCUS_SENDER = 0x50CAD835, BUILD_1323 = 0x50AF2775, PHASE_READY = 102, PHASE_TAKE_READY = 103;
 // The transaction exec's two entries (camapp.mjs TRA_EXEC_CALLS / CALL: a1 the request, its id at +4) and what a
 // change of the focus mode sends through them (X): 974, then OlyHfwOpeShoot::setAelState's 958 and 1515 (returns
@@ -52,7 +58,7 @@ async function setup() {
   const { PLAYER_PARSER } = await import('../scenarios/session_replay.mjs');
   const env = { rom: loadImage(), resBlock: loadBlock(), nand: loadNand(), createHash, wallClock: () => performance.now() / 1000 };
   return (camapp3) => {
-    const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true }, env);
+    const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, camapp: '1' }, env);
     pl.camapp_components = camapp3; pl.camapp_native_tra = camapp3;
     pl.open_session();
     const s = pl.session, lab = s.lab;
@@ -92,12 +98,12 @@ export async function fnLeverSession() {
       `the start: MODE_AF_CHANGE, MODE_FOCUS and its property ${focus()} (S-AF); S-SEQSTANDBY listed ${used0.includes('S-SEQSTANDBY')} after ${s.camapp.standby_answers} answer(s) at the gate; the lab's own phase query ${call(SHOOT_PHASE)} (want 100: not the gate's call)`);
     // S1 in S-AF, S-SCENE's live view on
     s.scene_input({ liveview: true });
-    s.scene_input({ af_point: AF_POINT, aperture: 1.2, mode: 'manual', focus_m: HAND_M });
+    s.scene_input({ preset: 'chart', layer: { index: 0, depth_m: CHART_M }, aperture: 1.2, mode: 'manual', focus_m: HAND_M });
     idle(100);
     let [log, sc] = key('s1', 'down');
     ok(cbs(log).join('|') === 'cbs: START_FOCUS(0)|cbs: END_FOCUS(1)|cbs: AF_LOCK(1)|afosd: indicator 1, 1 frame(s)' && take().join() === '6,1'
-      && sc?.af === 'ok' && s.scene.lens.focus_m === SIGNPOST_M && s.camapp.s1_af === true,
-      `S-AF, S1 down: ${JSON.stringify(cbs(log))}; READY | READY_FINISH and isFocus ${take()} (want 6,1); S-SCENE ${JSON.stringify(sc)}, the lens at ${s.scene.lens.focus_m} m (want ${SIGNPOST_M})`);
+      && sc?.af === 'ok' && s.scene.lens.focus_m === CHART_M && s.camapp.s1_af === true,
+      `S-AF, S1 down: ${JSON.stringify(cbs(log))}; READY | READY_FINISH and isFocus ${take()} (want 6,1); S-SCENE ${JSON.stringify(sc)}, the lens at ${s.scene.lens.focus_m} m (want ${CHART_M})`);
     [log] = key('s1', 'up');
     ok(cbs(log).join('|') === 'cbs: AF_LOCK(0)|afosd: indicator 0, 0 frame(s)' && take().join() === '0,0', `S-AF, S1 up: ${JSON.stringify(cbs(log))}, the bits and isFocus ${take()}`);
     idle(300);
@@ -144,7 +150,7 @@ export async function fnLeverSession() {
     key('s1', 'up');
     s.set(HALF_AF_SAF, 1); s.camapp.pump();
     [log] = key('s1', 'down');
-    ok(/START_FOCUS\(0\).*END_FOCUS\(1\)/.test(cbs(log).join('|')) && s.scene.lens.focus_m === SIGNPOST_M, `with it 1 again, S1 down: ${JSON.stringify(cbs(log))}, the lens at ${s.scene.lens.focus_m} m`);
+    ok(/START_FOCUS\(0\).*END_FOCUS\(1\)/.test(cbs(log).join('|')) && s.scene.lens.focus_m === CHART_M, `with it 1 again, S1 down: ${JSON.stringify(cbs(log))}, the lens at ${s.scene.lens.focus_m} m`);
     key('s1', 'up');
     idle(300);
     // mode M: getShutterSpeedLimit asks the gate; no form of setFocusModeChange but the first ran in the session
@@ -189,40 +195,70 @@ export async function fnLeverSequenceSession() {
   return { checks, bad };
 }
 
-// the settings HALF_AF reads (camapp.mjs): the store's MODE_FOCUS for 11 and 12, MODE_START_STAR_AF and the half-press
-// AF of C-AF (D: 0x50ccef3c, 0x50bcacce); the property's C-AF and a value the test has no case for
-const STAR_AF_START = 2092, HALF_AF_CAF = 1934, PROP_CAF = 2, PROP_OTHER = 3;
+// the property's C-AF and a value the sequence parts' test has no case for (D: 0x50ccef3c)
+const PROP_CAF = 2, PROP_OTHER = 3;
 export async function fnLeverUnits() {
   const bad = [];
   let checks = 0;
   const ok = (cond, what) => { checks++; if (!cond) bad.push(what); };
-  const { CamApp } = await import('../src/lab/camapp.mjs');
+  const { CamApp, halfAfIds } = await import('../src/lab/camapp.mjs');
   const { PROP_GET: PROP_GET_AT } = await import('../src/lab/display.mjs');
-  const { ON_LAB_MODEL } = await import('../src/fw/model.mjs');
-  // a CamApp on a stub lab: the property getter answers prop for MODE_FOCUS, the store answers the ids in store; any
-  // other call or id throws, so a read the rule does not make fails the case
-  const app = (prop, store) => {
+  const { MODEL } = await import('../src/fw/model.mjs');
+  const { HALF_AF_E143 } = await import('../src/fw/facts.mjs');
+  const { FACTS } = await import('../src/fw/ports.mjs');
+  // a CamApp on a stub lab: the property getter answers prop for the ids' MODE_FOCUS, the store answers the ids in
+  // store; any other call or id throws, so a read the rule does not make (another body's id among them) fails the case
+  const app = (ids, prop, store) => {
     const c = Object.create(CamApp.prototype);
     c.s = { lab: {
-      call: (fn, regs) => { if (fn !== PROP_GET_AT || regs.d0 !== FOCUS) throw new Error(`call ${h8(fn)} with d0 ${regs.d0}`); return { d0: prop }; },
+      call: (fn, regs) => { if (fn !== PROP_GET_AT || regs.d0 !== ids?.prop) throw new Error(`call ${h8(fn)} with d0 ${regs.d0}`); return { d0: prop }; },
       get: (id) => { if (!(id in store)) throw new Error(`a read of ${id}`); return store[id]; },
     } };
     return c;
   };
-  const half = (prop, store) => { try { return app(prop, store).half_af(); } catch (e) { return e.message; } };
-  if (!ON_LAB_MODEL) {
-    ok(half(PROP_MF, {}) === true, `another body: S1 runs its AF in any focus mode (${half(PROP_MF, {})})`);
-  } else {
+  const half = (ids, prop, store) => { try { return app(ids, prop, store).half_af(ids); } catch (e) { return e.message; } };
+  // the session's body reads its own ids (E143's on E143, the rule's on E146 and E147)
+  const own = MODEL === 'E143' ? HALF_AF_E143 : FACTS[MODEL]?.half_af ?? null;
+  ok(JSON.stringify(halfAfIds()) === JSON.stringify(own), `HALF_AF's ids on ${MODEL}: ${JSON.stringify(halfAfIds())} (want ${JSON.stringify(own)})`);
+  ok(half(null, PROP_MF, {}) === true, `a body without the ids: S1 runs its AF in any focus mode (${half(null, PROP_MF, {})})`);
+  for (const [body, ids] of [['E143', HALF_AF_E143], ['E146', FACTS.E146?.half_af], ['E147', FACTS.E147?.half_af]]) {
+    if (!ids) { ok(false, `HALF_AF: ${body} has no half_af fact`); continue; }
+    const { store: F, saf: SAF, caf: CAF, star_start: STAR, star: [S11, S12] } = ids;
     for (const [prop, store, want, what] of [
-      [PROP_SAF, { [FOCUS]: STORE_SAF, [HALF_AF_SAF]: 1 }, true, 'S-AF with the half-press AF on'],
-      [PROP_SAF, { [FOCUS]: STORE_SAF, [HALF_AF_SAF]: 0 }, false, 'S-AF with the half-press AF off'],
-      [PROP_SAF, { [FOCUS]: 11, [STAR_AF_START]: 0, [HALF_AF_SAF]: 0 }, true, 'S-AF, the store at 11, MODE_START_STAR_AF 0'],
-      [PROP_SAF, { [FOCUS]: 12, [STAR_AF_START]: 1, [HALF_AF_SAF]: 1 }, false, 'S-AF, the store at 12, MODE_START_STAR_AF 1'],
-      [PROP_CAF, { [HALF_AF_CAF]: 1 }, true, 'C-AF with its half-press AF on'],
-      [PROP_CAF, { [HALF_AF_CAF]: 0 }, false, 'C-AF with its half-press AF off'],
+      [PROP_SAF, { [F]: STORE_SAF, [SAF]: 1 }, true, 'S-AF with the half-press AF on'],
+      [PROP_SAF, { [F]: STORE_SAF, [SAF]: 0 }, false, 'S-AF with the half-press AF off'],
+      [PROP_SAF, { [F]: S11, [STAR]: 0, [SAF]: 0 }, true, `S-AF, the store at ${S11}, MODE_START_STAR_AF 0`],
+      [PROP_SAF, { [F]: S12, [STAR]: 1, [SAF]: 1 }, false, `S-AF, the store at ${S12}, MODE_START_STAR_AF 1`],
+      [PROP_CAF, { [CAF]: 1 }, true, 'C-AF with its half-press AF on'],
+      [PROP_CAF, { [CAF]: 0 }, false, 'C-AF with its half-press AF off'],
       [PROP_MF, {}, false, 'MF'],
       [PROP_OTHER, {}, false, 'another focus mode'],
-    ]) ok(half(prop, store) === want, `HALF_AF, ${what}: ${half(prop, store)} (want ${want})`);
+    ]) ok(half(ids, prop, store) === want, `HALF_AF on ${body}, ${what}: ${half(ids, prop, store)} (want ${want})`);
+  }
+  // E147's settings are not E143's (D): E143's ids there would read other settings, so its S-AF case asks 1961
+  const e147 = FACTS.E147?.half_af;
+  ok(e147?.saf === 1961 && e147?.caf === 1962 && e147?.star_start === 2120 && /a read of 1961/.test(half(e147, PROP_SAF, { [FOCUS]: STORE_SAF, [HALF_AF_SAF]: 1 })),
+    `HALF_AF on E147: its ids ${JSON.stringify(e147)}, an S-AF store with E143's ${HALF_AF_SAF} alone: ${half(e147, PROP_SAF, { [FOCUS]: STORE_SAF, [HALF_AF_SAF]: 1 })}`);
+  // the AF lock mode (D: E134 0x509fa7b6 and 0x509fa94b, E139 0x509e1195 and 0x509e1361): [property, store, the half
+  // release property, want]. E134's ids name no star mode and no half release: a read of either fails the case
+  const LOCK = { prop: 25, lock_saf: 66, lock_caf: 67 }, HALF = { ...LOCK, store: 25, star: [11, 12], lock_star: 1841, half: 1612 };
+  const lock = (ids, focus, store, on) => {
+    const c = app(ids, focus, store), { call } = c.s.lab;
+    c.s.lab.call = (fn, regs, ...rest) => (on !== undefined && fn === PROP_GET_AT && regs.d0 === ids.half ? { d0: on } : call(fn, regs, ...rest));
+    try { return c.half_af(ids); } catch (e) { return e.message; }
+  };
+  const lockCases = [
+    ...[[0, true], [1, true], [2, false], [3, true]].map(([v, want]) => ['E134', LOCK, PROP_SAF, { 66: v }, undefined, want]),
+    ...[[0, true], [1, true], [2, false], [3, false], [4, true]].map(([v, want]) => ['E134', LOCK, PROP_CAF, { 67: v }, undefined, want]),
+    ['E134', LOCK, PROP_MF, {}, undefined, false], ['E134', LOCK, PROP_OTHER, {}, undefined, true],
+    ...[[0, undefined, true], [1, undefined, true], [2, 1, true], [2, 0, false]].map(([v, on, want]) => ['E139', HALF, PROP_SAF, { 25: 0, 66: v }, on, want]),
+    ...[[11, 0, undefined, true], [12, 1, 0, false], [11, 2, 1, true], [12, 2, 0, false]].map(([f, v, on, want]) => ['E139', HALF, PROP_SAF, { 25: f, 1841: v }, on, want]),
+    ...[[1, undefined, true], [2, 0, false], [3, 0, false], [3, 1, true]].map(([v, on, want]) => ['E139', HALF, PROP_CAF, { 67: v }, on, want]),
+    ['E139', HALF, PROP_MF, {}, undefined, false],
+  ];
+  for (const [body, ids, focus, store, on, want] of lockCases) {
+    const got = lock(ids, focus, store, on);
+    ok(got === want, `HALF_AF by the lock mode, ${body}'s ids, the property ${focus}, the store ${JSON.stringify(store)}, the half release ${on}: ${got} (want ${want})`);
   }
   // S-SEQSTANDBY's rest: [keys held, pending callbacks, recording since, want]
   for (const [held, timed, recording, want] of [[[], [], null, true], [['s1'], [], null, false], [['s2'], [], null, false],
@@ -236,6 +272,7 @@ export async function fnLeverUnits() {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const only = process.argv[2];
+  partNamed(only, ['lever', 'sequence', 'units']);
   const run = async (name, fn) => (!only || only === name ? fn() : { checks: 0, bad: [] });
   const l = await run('lever', fnLeverSession), q = await run('sequence', fnLeverSequenceSession), u = await run('units', fnLeverUnits);
   console.log(`the Fn lever and the AF mode: ${l.checks - l.bad.length}/${l.checks}; the sequence's StartFocus by the focus mode: ${q.checks - q.bad.length}/${q.checks}; the S1 rule and the rest test: ${u.checks - u.bad.length}/${u.checks}`);

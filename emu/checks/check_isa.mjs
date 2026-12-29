@@ -9,6 +9,7 @@ import { ISA_VECTORS, labEnv, runMain, SystemExit } from './lib/env.mjs';
 import { parseArgs } from './lib/args.mjs';
 import { Simulator } from '../src/lab/sim.mjs';
 import { loadVectors, unpack, replay, compare, firmwareChecks, pageChecks, limitCheck } from './lib/isa.mjs';
+import { mainUrl } from '../host/ismain.mjs';
 
 function main(argv) {
   const a = parseArgs('check_isa.mjs', argv, [
@@ -22,7 +23,9 @@ function main(argv) {
   const cases = doc.cases.map((c, i) => unpack(c, i));
   const failures = [], forms = new Map(), sources = new Map();
   const bump = (m, k) => m.set(k, (m.get(k) ?? 0) + 1);
-  const sim = new Simulator(labEnv());
+  // the vectors record the strictness faults (67 expect fault 6, 672 fault 1): pinned to --cpu-faults strict, whose
+  // stops they test (the lenient default's values: test/test_cpufaults.mjs)
+  const sim = new Simulator(labEnv({ cpuFaults: 'strict' }));
   try {
     for (const c of cases) {
       const [result, memory] = replay(sim, c);
@@ -50,4 +53,4 @@ function main(argv) {
   return 0;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) runMain('check_isa.mjs', main);
+if (import.meta.url === mainUrl()) runMain('check_isa.mjs', main);

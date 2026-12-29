@@ -12,7 +12,8 @@
 // The options parse as the checks' do (checks/lib/args.mjs: an unknown option or a malformed value, an item option's
 // too, exits 2 with the usage line); ADDR, VALUE, SIZE and LEN are integers (decimal or 0x...), HEX pairs of hex
 // digits; an ADDR outside 0..0xffffffff and a VALUE outside 32 bits (signed or unsigned) are usage errors. The run prints JSON on stdout (indent 2, registers as 0x%08x, memory and stack only when asked for); on a
-// nonzero fault it prints the whole device and trap stderr after it and exits 1, and a debugger read error is an
+// nonzero fault it prints the device and trap stderr after it (the lines the machine kept, at most 2,000, after a line
+// that counts the ones it dropped) and exits 1, and a debugger read error is an
 // uncaught 'RuntimeError: GDB m...: E14' (its stack, exit 1). --image defaults to
 // artifacts/nd128/OM1_v1.9_ND128.main-code.bin, built in memory from artifacts/nd128/manifest.json's patches (the file
 // itself is not read). --patch FILE (repeatable; not with --image) runs the stock main code block with FILE's patches
@@ -34,22 +35,27 @@
 //                               default: the untraced run's interrupt timing) or one-insn (one-instruction TBs)
 //   --mmio-trace PATH           every MMIO access as QEMU's memory_region_ops line plus the pc
 //   --irq-trace PATH            every interrupt presentation and acceptance
+//   --vsc-trace PATH            every store of a display controller (VSC) register: the core, the register, the word before and after
 //   --disasm ADDR:LEN           disassembly at the stop (tools/mn10300-objdump, or $OM_OBJDUMP), added as "disasm"
 //   --max-ms N                  pause the continue after N ms of wall time (adds "paused": true)
+//   --cpu-faults strict|lenient the CPU's strictness faults (src/core/cpufaults.mjs): strict, this tool's default (a
+//                               reverse-engineering run stops where the firmware relies on an unspecified result);
+//                               lenient, the lab's default elsewhere, completes each with its named assumption
 import http from 'node:http';
 import path from 'node:path';
 import readline from 'node:readline';
-import { PATCHED, createHash, envMachine, runMain, readBytes, readPatched, overlayPatches, patchedFirmware, SystemExit } from '../checks/lib/env.mjs';
+import { PATCHED, createHash, envMachine, strictEnv, runMain, readBytes, readPatched, overlayPatches, patchedFirmware, SystemExit } from '../checks/lib/env.mjs';
 import { PatchRefused, patchLine } from '../src/fw/patch.mjs';
 import { startUnloaded, unloadedLine } from '../src/lab/patchaudit.mjs';
 import { parseArgs, intValue } from '../checks/lib/args.mjs';
-import { Simulator, SP } from '../src/lab/sim.mjs';
+import { Simulator, SP, REGISTERS } from '../src/lab/sim.mjs';
 import { RuntimeError } from '../src/lab/errors.mjs';
-import { Debugger } from '../src/debug/debugger.mjs';
+import { Debugger, KINDS } from '../src/debug/debugger.mjs';
 import { Protocol } from '../src/debug/protocol.mjs';
-import { execLine, mmioPcLine, irqLine } from '../src/debug/trace.mjs';
+import { execLine, mmioPcLine, irqLine, vscLine } from '../src/debug/trace.mjs';
 import { regsHex } from '../src/debug/regs.mjs';
 import { openSink, disasm } from '../host/debughost.mjs';
+import { mainUrl } from '../host/ismain.mjs';
 
 export { openSink, disasm };
 
@@ -75,8 +81,10 @@ const ACTIONS = [
   { opt: '--trace-mode', type: 'str', choices: ['native', 'one-insn'], default: 'native' },
   { opt: '--mmio-trace', type: 'path', metavar: 'PATH' },
   { opt: '--irq-trace', type: 'path', metavar: 'PATH' },
+  { opt: '--vsc-trace', type: 'path', metavar: 'PATH' },
   { opt: '--disasm', type: 'str', repeat: true, metavar: 'ADDR:LEN' },
   { opt: '--max-ms', type: 'int', metavar: 'N' },
+  { opt: '--cpu-faults', type: 'str', choices: ['strict', 'lenient'], default: 'strict' },
 ];
 let overlay = null;          // --patch or --main: {label, raw, summary, unloaded (src/lab/patchaudit.mjs startUnloaded)}
 function loadImage(p) {
@@ -92,7 +100,9 @@ function patchOverlay(args) {
   if (args.main !== undefined && args.patch.length) args.error('--main and --patch exclude each other (--main is the whole change to the main code block)');
   if (args.image !== undefined) args.error(`${opt} applies to the stock main code block: not with --image`);
   try {
-    const fw = patchedFirmware(overlayPatches(args), { resource: false });
+    const fw = patchedFirmware(overlayPatches(args, { resource: false }), { resource: false });
+    // (this tool runs the main code block as unpacked: a patch to its run-time image has no such block)
+    if (fw.raw === null) throw new PatchRefused('a patch to the main block\'s run-time image (a mods.json pack\'s edits): bin/debug.mjs runs the block as unpacked; use bin/session.mjs, play.mjs or nav.mjs');
     return { label: `patched: ${args.main ?? args.patch.join(', ')}`, raw: fw.raw, summary: fw.summary, unloaded: startUnloaded(fw, args.loaded) };
   } catch (e) {
     if (e instanceof PatchRefused) throw new SystemExit(`${PROG}: ${opt} refused: ${e.message}`);
@@ -114,7 +124,11 @@ function items(args) {
     if (v !== undefined && (v < 0 || v > 0xffffffff)) args.error(`${opt} ${v}: not a 32-bit address`);
   }
   return {
-    regs: args.reg.map((x) => { const [k, v] = split('--reg', x, '=', 2, 'NAME=VALUE'); return [k, value('--reg', x, v)]; }),
+    regs: args.reg.map((x) => {
+      const [k, v] = split('--reg', x, '=', 2, 'NAME=VALUE');
+      if (!REGISTERS.includes(k)) args.error(`--reg ${x}: no register ${k} (${REGISTERS.join(', ')})`);
+      return [k, value('--reg', x, v)];
+    }),
     writes: args.write.map((x) => {
       const [a, h] = split('--write', x, '=', 2, 'ADDR=HEX');
       if (!/^([0-9a-f]{2})*$/i.test(h)) args.error(`--write ${x}: HEX is pairs of hex digits`);
@@ -125,6 +139,7 @@ function items(args) {
       const [a, l, kind = 'w'] = split('--watch', x, ':', 3, 'ADDR:LEN[:KIND]');
       const len = size('--watch', x, l);
       if (len < 1) args.error(`--watch ${x}: LEN is at least 1`);
+      if (!Object.hasOwn(KINDS, kind)) args.error(`--watch ${x}: KIND is r, w or rw`);
       return { id: k, lo: address('--watch', x, a), len, kind, action: 'stop' };
     }),
     disasms: args.disasm.map((x) => { const [a, n] = split('--disasm', x, ':', 2, 'ADDR:LEN'); return [address('--disasm', x, a), size('--disasm', x, n)]; }),
@@ -132,7 +147,7 @@ function items(args) {
 }
 
 function main(argv) {
-  const serve = argv.includes('--serve') || argv.includes('--attach');
+  const serve = argv.some((x) => x === '--serve' || x === '--attach' || x.startsWith('--attach='));
   const actions = serve ? ACTIONS.map((a) => a.opt === '--entry' ? { ...a, required: false } : a) : ACTIONS;
   const args = parseArgs(PROG, argv, actions);
   if (args.attach !== undefined) {
@@ -146,11 +161,12 @@ function main(argv) {
   overlay = patchOverlay(args);
   if (overlay) process.stderr.write(`${PROG}: patched: ${patchLine(overlay.summary)}\n`);
   if (overlay?.unloaded !== undefined) process.stderr.write(`${PROG}: patch audit: ${unloadedLine(overlay.unloaded)}\n`);
-  if (serve) { startServe(); return 0; }
+  if (serve) { startServe(args.loaded, args.cpu_faults); return 0; }
+  if (args.trace !== undefined && args.exec_trace !== undefined) args.error('--trace and --exec-trace exclude each other');
   const { regs, writes, reads, watches, disasms } = items(args);       // all checked before the machine starts
   const oneInsn = args.trace !== undefined || args.trace_mode === 'one-insn' && args.exec_trace !== undefined;
   const env = { rom: loadImage(overlay?.label ?? args.image ?? PATCHED), createHash, machine: { ...envMachine(), ...(oneInsn ? { oneInsn } : {}) },
-    ...(overlay ? { patch: overlay.summary } : {}), loaded: args.loaded };
+    ...(overlay ? { patch: overlay.summary } : {}), ...strictEnv(), loaded: args.loaded, cpuFaults: args.cpu_faults };
   const sim = new Simulator(env, args.insn_limit ?? null);
   const dbg = Debugger.attach(sim, { disasm });
   const sinks = [];
@@ -165,6 +181,7 @@ function main(argv) {
     }
     if (args.mmio_trace !== undefined) { const s = openSink(args.mmio_trace); sinks.push(s); dbg.traceMmio((r) => s.write(mmioPcLine(r))); }
     if (args.irq_trace !== undefined) { const s = openSink(args.irq_trace); sinks.push(s); dbg.traceIrq((r) => s.write(irqLine(r))); }
+    if (args.vsc_trace !== undefined) { const s = openSink(args.vsc_trace); sinks.push(s); dbg.traceVsc((r) => s.write(vscLine(r))); }
     const initial = new Map(regs);
     initial.set('pc', args.entry);
     sim.reset(Object.fromEntries(initial));
@@ -182,7 +199,7 @@ function main(argv) {
       for (const [address, size] of reads) output.memory[`0x${address.toString(16).padStart(8, '0')}`] = Buffer.from(size > 0 ? sim.read(address, size) : []).toString('hex');
     }
     if (args.stack) output.stack = sim.stack(args.stack, initial.has('sp') ? initial.get('sp') : SP);
-    if (dbg.m.watchHit()) { const w = dbg.m.watchHit(); output.watch = { id: w.id, hit: `0x${w.hit.toString(16).padStart(8, '0')}`, dir: w.dir, size: w.size, pc: `0x${w.pc.toString(16).padStart(8, '0')}` }; }
+    if (dbg.m.watchHit()) { const w = dbg.m.watchHit(); output.watch = { id: w.id, hit: `0x${w.hit.toString(16).padStart(8, '0')}`, dir: w.dir, size: w.size, pc: `0x${w.pc.toString(16).padStart(8, '0')}`, ...(w.core !== undefined ? { core: w.core } : {}) }; }
     if (paused) output.paused = true;
     if (disasms.length) {
       output.disasm = {};
@@ -190,7 +207,8 @@ function main(argv) {
     }
     process.stdout.write(JSON.stringify(output, null, 2) + '\n');
     if (result.fault) {
-      const lines = sim.m.stderrSince(0);
+      const { first, lines } = sim.m.stderrFrom(0);        // the lines the machine kept, first: how many it dropped
+      if (first) process.stderr.write(`${PROG}: the first ${first} of ${first + lines.length} device lines were dropped, the rest:\n`);
       if (lines.length) process.stderr.write(lines.join('\n') + '\n');
       return 1;
     }
@@ -201,8 +219,8 @@ function main(argv) {
   }
 }
 
-function startServe() {
-  const proto = new Protocol({ env: { createHash, machine: envMachine() }, defaultImage: overlay?.label ?? PATCHED, loadImage, openSink, disasm, resolvePath: (p) => path.resolve(p) });
+function startServe(loaded, cpuFaults) {
+  const proto = new Protocol({ env: { createHash, machine: envMachine(), ...(overlay ? { patch: overlay.summary } : {}), ...strictEnv(), loaded, cpuFaults }, defaultImage: overlay?.label ?? PATCHED, loadImage, openSink, disasm, resolvePath: (p) => path.resolve(p) });
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
   rl.on('line', (line) => {
     if (proto.done || !line.trim()) return;
@@ -255,4 +273,4 @@ function startAttach(url) {
   rl.on('line', (line) => { if (line.trim() && process.exitCode !== 1) { lines.push(line); next(); } });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) runMain(PROG, main);
+if (import.meta.url === mainUrl()) runMain(PROG, main);

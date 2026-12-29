@@ -5,10 +5,10 @@
 // files.
 import { ValueError, IndexError, UnicodeDecodeError } from './errors.mjs';
 import { show } from '../util/show.mjs';
-import { unpackFrom } from '../util/bytes.mjs';
+import { unpackFrom, u32 } from '../util/bytes.mjs';
 import { A, MODEL, ON_LAB_MODEL, IMAGE_BASE, fact, refuseUnmapped } from '../fw/model.mjs';
 import { imageView } from '../fw/image.mjs';
-import { INDEX_READ } from '../fw/facts.mjs';
+import { INDEX_READ } from '../fw/facts-const.mjs';
 
 // where the loader copies the image records layout(block).images (icons, bitmaps): E143 0x501a8fe2, 0x501a8fec (D)
 export const BLOB_LOADS = [A(0xA403D000), A(0xA45FD000)];
@@ -16,11 +16,11 @@ export const BLOB_LOADS = [A(0xA403D000), A(0xA45FD000)];
 // 0x501a917e/0x501a9197, D); another model's limits are its MODELS res facts
 export const FONT_SLOT = [A(0xA4F63680), fact('res.font_limit', 0xC7C00)];
 export const STRING_SLOT = [A(0xA502B680), fact('res.string_limit', 0x5FC00)];
-export const STRING_RECORD_MAP = A(0x615A16A0), FONT_RECORD_MAP = A(0x615A1740);
+const STRING_RECORD_MAP = A(0x615A16A0), FONT_RECORD_MAP = A(0x615A1740);
 // the strings per language in E143's tables, checked on the lab's model only; another model's count is not listed, its
 // tables are checked for agreement with each other (layout)
-export const STRING_COUNT = 4702, FONT_RECORD_SIZE = 74;
-export const WIN_TAGS = { chs: 'zh-CN', cht: 'zh-TW', csy: 'cs', deu: 'de', enu: 'en', esp: 'es', fin: 'fi', fra: 'fr',
+const STRING_COUNT = 4702, FONT_RECORD_SIZE = 74;
+const WIN_TAGS = { chs: 'zh-CN', cht: 'zh-TW', csy: 'cs', deu: 'de', enu: 'en', esp: 'es', fin: 'fi', fra: 'fr',
   ita: 'it', jpn: 'ja', nld: 'nl', nor: 'no', plk: 'pl', ptg: 'pt', rus: 'ru', sky: 'sk', sve: 'sv', tha: 'th' };
 // the tags later bodies' firmware adds (OM-3: Turkish; the 34-language bodies the rest). A table's tag must be one of
 // the two; the lab's model has WIN_TAGS' set exactly (languages), another model's set is not listed (unknown)
@@ -37,7 +37,7 @@ export function utf16Text(bytes) {
 
 // One LZ4 block; decoding stops when the input ends or at least `size` bytes are out. The
 // output is not cut at `size` (a run or match past it is kept and the caller checks the length), and reading
-// past the input's end is IndexError.
+// past the input's end (a length byte, an offset or a literal run) is IndexError.
 export function lz4Block(src, size) {
   let out = new Uint8Array(size), o = 0;
   const room = (k) => {
@@ -52,6 +52,7 @@ export function lz4Block(src, size) {
     const token = src[i++];
     let length = token >> 4;
     if (length === 15) { let b; do { b = byte(i++); length += b; } while (b === 255); }
+    if (i + length > n) throw new IndexError(`LZ4 literals of ${length} bytes at input ${i} run past its end (${n})`);
     const lit = src.subarray(i, i + length);
     room(lit.length); out.set(lit, o); o += lit.length; i += length;
     if (i >= n || o >= size) break;
@@ -70,12 +71,12 @@ export function lz4Block(src, size) {
 }
 
 const MAGIC = new TextEncoder().encode('olycompress');
-const u32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
 
 // The block's index area: the firmware reads the block's 32-byte head and the index together, INDEX_READ bytes from
 // the block's load address (E143 0x501a8dc7: mov <load>,a0; mov 2048,d0; D; the same read on every body,
-// src/fw/facts.mjs resLoader), and record 0 follows the area (index entry 0 = load + INDEX_READ on all 32 bodies the
-// update server serves, X). Byte 0 of the unpacked block is the first byte after the head (src/fw/olyfw.mjs).
+// src/fw/facts.mjs resLoader), and record 0 follows the area (index entry 0 = load + INDEX_READ on all 33 bodies the
+// update server serves, X; E148 since 2026-10-28). Byte 0 of the unpacked block is the first byte after the head
+// (src/fw/olyfw.mjs).
 const HEAD = 0x20;
 export const INDEX_AREA = INDEX_READ - HEAD;
 // [[address, size], ...] of the block's index, at most the area's 126 entries
@@ -128,7 +129,7 @@ export function record(entry, block) {
 // languages; images: icons, bitmaps), as the loader's last-record test reads it (E143 `cmp 37,d2` at 0x501a9005, E134
 // `cmp 69,d2` at block offset 0x151428, D). Refused unless records 1..n are string tables: a header {first, end} whose
 // (end - first) / 4 strings are the same count in every language (they are on the 38-, 70- and 80-entry indexes of
-// all 32 bodies the update server serves, X).
+// all 33 bodies the update server serves, X).
 export function layout(block) {
   const o = indexOf(block);
   if (o.layout) return o.layout;
@@ -185,7 +186,7 @@ export class StringTable {
   raw(sid) {
     const o = this.pointers[sid] - STRING_SLOT[0];
     let end = o;
-    while (!(this.data[end] === 0 && this.data[end + 1] === 0)) end += 2;
+    while (end + 1 < this.data.length && !(this.data[end] === 0 && this.data[end + 1] === 0)) end += 2;
     return this.data.subarray(o, end);
   }
   text(sid) { return utf16Text(this.raw(sid)); }

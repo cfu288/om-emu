@@ -16,7 +16,7 @@ import * as F from '../src/fw/olyfw.mjs';
 import { resExtent, resPrefix } from '../src/fw/resprefix.mjs';
 import { labFirmware, checkFirmware, WrongFirmware } from '../src/fw/labfw.mjs';
 import { MODEL_INFO as FW } from '../src/fw/model.mjs';
-import { MODELS } from '../src/fw/models.mjs';
+import { MODELS, tailPath } from '../src/fw/models.mjs';
 
 const REPO = path.resolve(new URL('../../', import.meta.url).pathname);
 const E143 = path.join(REPO, 'unpacked/E143');
@@ -124,6 +124,13 @@ export async function unpackTests({ all = false } = {}) {
         if (want.length !== got.data.length || sha(want) !== sha(got.data)) bad.push(`${name}: ${got.data.length} bytes, sha ${sha(got.data).slice(0, 12)} != unpacked ${want.length} bytes ${sha(want).slice(0, 12)}`);
         if (b.flags === 0x0101) resBody = got.data;
       }
+      // the main code block's tail, which provisioning keeps beside it (src/fw/models.mjs tailPath): the .BIN's 32 bytes after the block's body
+      const tail = path.basename(tailPath(FW)), main = blocks.find((b) => b.flags === 0x0100);
+      if (names.delete(tail)) {
+        checks++;
+        const kept = fs.readFileSync(path.join(E143, tail)), want = Buffer.from(await r.read(main.off + 32 + main.len, 32));
+        if (!kept.equals(want)) bad.push(`${tail}: ${kept.toString('hex')}, the .BIN's ${want.toString('hex')}`);
+      }
       for (const n of names) bad.push(`${n}: in unpacked/E143 but not walked from ${bin}`);
     } finally { r.close(); }
   }
@@ -155,13 +162,14 @@ export async function unpackTests({ all = false } = {}) {
   if (!block) skipped.push('resource prefix: no resource block');
   else {
     checks++;
-    const { end, entries } = resExtent(block);
+    const { end, entries, origin } = resExtent(block);
     const p = resPrefix(block);
     if (p.length !== end || end > block.length || entries.length === 0) bad.push(`resource prefix: ${p.length} bytes, extent ${end}, ${entries.length} entries`);
-    try { resPrefix(block, { cut: end - 1 }); bad.push('resource prefix: a cut inside the last entry was not refused'); } catch { /* refused */ }
+    try { resPrefix(block, { cut: end - 1 }); bad.push('resource prefix: a cut inside the last entry was not refused'); } catch (e) { if (!/would cut the index's last entry/.test(e.message)) bad.push(`resource prefix: the cut refused for another reason: ${e.message}`); }
     let last = 0;
     for (const [a, s] of entries) last = Math.max(last, a + s);
-    if (!entries.some(([a, s]) => a + s === last)) bad.push('resource prefix: no entry ends at the extent');
+    if (last - origin !== end) bad.push(`resource prefix: the last entry ends at ${last - origin}, the extent is ${end}`);
+    if (end !== MODELS.E143.res_len) bad.push(`resource prefix: the extent is ${end}, models.mjs gives ${MODELS.E143.res_len}`);
   }
   const id = await identityTests(dir);
   checks += id.checks; bad.push(...id.bad); skipped.push(...id.skipped);

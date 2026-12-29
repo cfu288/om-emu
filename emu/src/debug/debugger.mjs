@@ -23,13 +23,15 @@
 import { Simulator, SP as SIM_SP, BASE } from '../lab/sim.mjs';
 import { IMAGE_BASE, IMAGE_END } from '../fw/model.mjs';
 import { R, S, SP, D0, A0, PSW, MDR } from '../core/cpu.mjs';
+import { BOARD } from '../fw/board.mjs';
 import { ValueError, RuntimeError } from '../lab/errors.mjs';
 import { RspError, WATCH_LOG_MAX } from '../machine.mjs';
 import { REGS, regNumber } from './regs.mjs';
 import { DEBUG as VSC_DEBUG, DOORBELL, DOORBELL_STUB, DBG_ARG0, DBG_LAST_RESULT, DBG_T, DBG_EVENT_SOURCES,
   CMD_ADVANCE, CMD_RUN_TO_FRAME, CMD_RUN_TO_EVENT } from '../lab/display.mjs';
 
-const KINDS = { r: 1, w: 2, rw: 3, a: 3 };
+export const KINDS = { r: 1, w: 2, rw: 3, a: 3 };
+const KIND_STR = { 1: 'r', 2: 'w', 3: 'rw' };
 const u32le = (b) => (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) >>> 0;
 const le4 = (v) => new Uint8Array([v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff]);
 const PROBE = Symbol('probe');           // a probe range's watch id: {[PROBE]: index}, no id a request can give
@@ -56,9 +58,10 @@ export class Debugger {
   }
   static attach(sim, { lab = null, routed = false, disasm = null } = {}) { return new Debugger(sim, { lab, attached: true, routed, disasm }); }
   close() {
-    this.m.setExecTrace(null); this.m.setMmioTrace(null); this.m.setIrqTrace(null);
+    this.m.setExecTrace(null); this.m.setMmioTrace(null); this.m.setIrqTrace(null); this.m.setVscTrace(null);
     if (!this.m.paused()) { this.m.setWatchpoints([]); this.m.setProbes([], null); }
     if (this.lab) this.lab.probeHook = null;
+    if (this.lab && this.m.cores) this.m.cores.probeHook = null;
     this.probeSink = null;
     this.snaps.clear();
     if (!this.attached) this.sim.close();
@@ -131,6 +134,9 @@ export class Debugger {
     }
     return [...this.bps];
   }
+  getBreakpoints() {
+    return [...this.bps].sort((a, b) => a - b);
+  }
   _outcome(k0, extra = {}) {
     const st = this.m.lastStop() ?? { kind: 'break', code: 0 };
     // the lines this run wrote, at most the last 1,000 (stderrDropped: how many before them it wrote)
@@ -181,9 +187,11 @@ export class Debugger {
   // ---- watchpoints: [{id, lo, hi (exclusive) | len, kind 'r' | 'w' | 'rw', action 'stop' | 'log'}] per CPU virtual
   // address ([] clears). A stop ends a continue after the accessing instruction (stop 'watch', the hit in .watch:
   // {id, kind (a number, mem.mjs's mask: 1 r, 2 w, 3 rw), addr, hit (the reported address: the watchpoint's lo),
-  // size, dir, value, pc, insns}); a log entry (the same fields) only records the access. A hit by an interrupt entry's
-  // stores (the PSW and pc pushed below SP) ends the continue after the entry, before the handler's first instruction:
-  // the record's pc and insns are the interrupted instruction's (the entry is no instruction of its own).
+  // size, dir, value, pc, insns, core (with the cores option, the core that made the access: pc and insns are that
+  // core's, the stop's registers core 0's)}); a log entry (the same fields) only records the access. A hit by an
+  // interrupt entry's stores (the PSW and pc pushed below SP) ends the continue after the entry, before the handler's
+  // first instruction: the record's pc and insns are the interrupted instruction's (the entry is no instruction of its
+  // own).
   watch(list) {
     const ws = list.map((w, i) => {
       const lo = Number(w.lo) >>> 0, hi = w.hi !== undefined ? Number(w.hi) : lo + Number(w.len);
@@ -192,8 +200,16 @@ export class Debugger {
       return { id: w.id ?? i, lo, hi, kind: KINDS[w.kind ?? 'w'], stop: (w.action ?? 'stop') === 'stop' };
     });
     if (ws.some((w) => w.stop)) this._noStops('a stopping watchpoint');
-    this.watched = ws;
-    this._setWatch();
+    this._arm('watched', ws);
+  }
+  getWatchpoints() {
+    return this.watched.map((w) => ({ id: w.id, lo: w.lo, hi: w.hi, len: w.hi - w.lo, kind: KIND_STR[w.kind], action: w.stop ? 'stop' : 'log' }));
+  }
+  // a new list for watched or probed; one the machine refuses (a range that is empty or past 32 bits) leaves the old
+  _arm(key, list) {
+    const old = this[key];
+    this[key] = list;
+    try { this._setWatch(); } catch (e) { this[key] = old; throw e; }
   }
   // the machine's one watch list: watch()'s and the probes' ranges (probes)
   _setWatch() {
@@ -207,13 +223,17 @@ export class Debugger {
   // instruction runs there; a pass-through observer's single step is the machine's probe); mem: [{lo, hi | len, kind
   // 'r' | 'w' | 'rw'}] ranges whose CPU accesses are recorded (log watchpoints beside watch()'s list). Nothing of the run
   // changes: no stop, no TB end, no interrupt look, no decode kind. Each hit is sink(record), the registers as numbers:
+  // A pc is a number (its arrivals on any core) or {pc, core} (on that core alone); a hit's core is the core it
+  // happened on (absent on a machine without the cores option) and its regs that core's, named: true when only a
+  // {pc, core} asked for it. Another core's stop that its handler answers in place of the instruction is a hook too
+  // (Cores.probeHook), its name stopName(core, pc)'s.
   //   {kind: 'pc', pc, regs, lab_ns}                  regs before the instruction runs
   //   {kind: 'hook', pc, hook: name, regs, lab_ns}    regs as the lab's hook takes the stop
   //   {kind: 'mem', range: index into mem, addr, size, dir 'r' | 'w', value, pc (the accessing instruction's), regs,
   //    lab_ns}                                        regs as the access happens (inside the instruction: its own
   //                                                   register writes may not all have happened)
   // probes() or probes({}) turns them off. Refused on a standalone machine (no lab clock, no hooks).
-  probes({ pcs = [], mem = [] } = {}, sink = null) {
+  probes({ pcs = [], mem = [], stopName = null } = {}, sink = null) {
     if (!this.lab) throw new Error('probes: only on a lab session (Debugger.attach(sim, {lab}))');
     const ranges = mem.map((w, i) => {
       const lo = Number(w.lo) >>> 0, hi = w.hi !== undefined ? Number(w.hi) : lo + Number(w.len);
@@ -221,21 +241,44 @@ export class Debugger {
       return { id: { [PROBE]: i }, lo, hi, kind: KINDS[w.kind ?? 'w'], stop: false };
     });
     const on = sink !== null && (pcs.length > 0 || ranges.length > 0);
-    const clock = this.m.devices.clock, set = new Set(pcs.map((x) => x >>> 0));
+    const at = new Map();                       // pc -> null (any core) or the set of the cores named
+    for (const x of pcs) {
+      const named = typeof x === 'object', pc = (named ? x.pc : x) >>> 0;
+      if (!named) at.set(pc, null);
+      else if (!at.has(pc)) at.set(pc, new Set([x.core]));
+      else at.get(pc)?.add(x.core);
+    }
+    const armed = on && at.size > 0, cores = this.m.cores ?? null;
+    // the record of an arrival at pc on core n, or null when no probe asks for it there
+    const hit = (kind, pc, n, extra = {}) => {
+      const only = at.get(pc);
+      if (only === undefined || (only !== null && !only.has(n))) return null;
+      return { kind, pc, ...extra, ...(cores ? { core: n } : {}), ...(only !== null ? { named: true } : {}), regs: this.regs(), lab_ns: this._now() };
+    };
+    const log = (r) => { if (r !== null) sink(r); };
+    this._arm('probed', on ? ranges : []);               // first: a refused range leaves the probes as they were
     this.probeSink = on ? sink : null;
-    this.m.setProbes(on ? [...set] : [], on && set.size ? (pc) => sink({ kind: 'pc', pc, regs: this.regs(), lab_ns: clock.t }) : null);
-    this.lab.probeHook = on && set.size ? (pc, hook) => { if (set.has(pc >>> 0)) sink({ kind: 'hook', pc: pc >>> 0, hook, regs: this.regs(), lab_ns: clock.t }); } : null;
-    this.probed = on ? ranges : [];
-    this._setWatch();
+    this.m.setProbes(armed ? [...at.keys()] : [], armed ? (pc) => log(hit('pc', pc, cores ? cores.cur : 0)) : null);
+    this.lab.probeHook = armed ? (pc, hook) => log(hit('hook', pc >>> 0, 0, { hook })) : null;
+    if (cores) {
+      cores.probeHook = armed ? (pc, n) => {
+        const r = hit('hook', pc, n, { hook: stopName?.(n, pc) ?? `core ${n}'s stop` });
+        return r === null ? null : () => sink(r);
+      } : null;
+    }
   }
+  // The lab clock at a hit or probe, inside the running instruction: under machine time the instructions before it
+  // are counted (src/dev/sched.mjs MachineTime.now), so a RAM access's hit has its own instruction's time and not the
+  // last commit's, and nothing is committed: the run fires its events where it does unobserved
+  _now() { return this.m.devices.time?.now() ?? this.m.devices.clock.t; }
   // A lab's log hit: stamped with the lab clock and its number, kept as the machine keeps its own (src/machine.mjs).
   _logHit(rec) {
     const p = rec.id?.[PROBE];
     if (p !== undefined) {
-      if (this.probeSink !== null) this.probeSink({ kind: 'mem', range: p, addr: rec.addr, size: rec.size, dir: rec.dir, value: rec.value, pc: rec.pc, regs: this.regs(), lab_ns: this.m.devices.clock.t });
+      if (this.probeSink !== null) this.probeSink({ kind: 'mem', range: p, ...(this.m.cores ? { core: this.m.cores.cur } : {}), addr: rec.addr, size: rec.size, dir: rec.dir, value: rec.value, pc: rec.pc, regs: this.regs(), lab_ns: this._now() });
       return;
     }
-    rec.lab_ns = this.m.devices.clock.t; rec.n = ++this.hits;
+    rec.lab_ns = this._now(); rec.n = ++this.hits;
     this.log.push(rec);
     if (this.log.length >= WATCH_LOG_MAX) { this.log.splice(0, WATCH_LOG_MAX / 2); this.logDropped += WATCH_LOG_MAX / 2; }
   }
@@ -292,6 +335,39 @@ export class Debugger {
     });
   }
 
+  // vsc: {core, cores, channel, off, name, value, old, now, pc, insns} per CPU store of a VSC register or storage word:
+  // the word stored, the word there before, the word there after (dev/vsc.mjs setVscTrace); name is the firmware's,
+  // null where it gives none. core is the one that ran the store, cores the ones this machine runs: work of another CPU
+  // that the lab stands in for shows on the core that ran it. Filters: changed, only the stores that changed the word;
+  // channels, a list of numbers (kind 1's output block is 3); regs, a list of register names or offsets. Refused: a
+  // name the firmware does not have, a channel this VSC does not have, a register or offset that takes no store in any of
+  // the channels asked for, and an empty list, which would keep nothing.
+  traceVsc(sink, { changed = false, channels = null, regs = null } = {}) {
+    if (sink === null) { this.m.setVscTrace(null); return; }
+    for (const [k, v] of Object.entries({ channels, regs })) if (v !== null && !v.length) throw new ValueError(`traceVsc: ${k} is an empty list, which keeps no store`);
+    const vsc = this.m.devices.vsc, multi = this.m.cores ?? null, cores = multi ? [...multi.ids].sort((a, b) => a - b) : [0], chans = channels ? new Set(channels) : null, names = new Set(), offs = new Set(), stride = BOARD.vsc.stride;
+    const nchan = BOARD.vsc.channels + (BOARD.vsc.kind === 1 ? 1 : 0);          // kind 1: the output block after them
+    for (const c of channels ?? []) if (!Number.isInteger(c) || c < 0 || c >= nchan) throw new ValueError(`traceVsc: channel ${c}: this body's VSC has 0 to ${nchan - 1}`);
+    for (const r of regs ?? []) {
+      if (typeof r === 'string') { names.add(r); continue; }
+      if (!Number.isInteger(r) || r < 0 || r >= stride || r % 4) throw new ValueError(`traceVsc: register offset ${r}: a multiple of 4 below 0x${stride.toString(16)}`);
+      offs.add(r);
+    }
+    if (names.size) {
+      const known = new Set(vsc.allNames());
+      for (const n of names) if (!known.has(n)) throw new ValueError(`traceVsc: this body's firmware names no VSC register ${JSON.stringify(n)}${known.size ? '' : ' (it has no name table: give offsets)'}`);
+    }
+    const asked = [...(chans ?? Array(nchan).keys())];
+    for (const off of offs) if (!asked.some((c) => vsc.takesStore(c, off))) throw new ValueError(`traceVsc: register offset 0x${off.toString(16)} takes no store in channel ${asked.join(', ')}`);
+    for (const n of names) if (!asked.some((c) => vsc.offsetsOf(c, n).some((off) => vsc.takesStore(c, off)))) throw new ValueError(`traceVsc: register ${n} takes no store in channel ${asked.join(', ')}`);
+    this.m.setVscTrace((channel, off, value, old, now) => {
+      if ((changed && old === now) || (chans !== null && !chans.has(channel))) return;
+      const name = vsc.regName(channel, off);
+      if (regs !== null && !offs.has(off) && !names.has(name)) return;
+      sink({ core: multi ? multi.cur : 0, cores, channel, off, name, value, old, now, pc: R[9] >>> 0, insns: S.insns });
+    });
+  }
+
   // ---- lab time (the VSC doorbell). Standalone: DisplayLab's sequence (the argument into the VSC debug window, a CPU
   // store of the command to the doorbell from the doorbell stub, the result read back); attached to a DisplayLab: the
   // lab's own advance / run_to_frame / run_to_event.
@@ -331,7 +407,10 @@ export class Debugger {
     this.m.restore(this.snaps.get(h));
   }
   drop(h) { if (!this.snaps.delete(h)) throw new ValueError(`drop: no snapshot ${h}`); }
-  snapshotBytes(h) { return this.m.snapshotBytes(this.snaps.get(h)); }
+  snapshotBytes(h) {
+    if (!this.snaps.has(h)) throw new ValueError(`snapshotBytes: no snapshot ${h}`);
+    return this.m.snapshotBytes(this.snaps.get(h));
+  }
 
   // ---- misc
   // stack: up to `words` words upward from SP, one line per word (no facade accounting). top: the address tagged

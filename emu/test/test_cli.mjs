@@ -13,10 +13,12 @@
 //         a copy of the generated osd inputs).
 //   cli5  inputs whose labs the run does not open are refused, naming both lists;
 //         run.mjs --trace writes one trace per lab of a multi-lab session; playperf.mjs refuses bad arguments.
-//   cli6  the permanent controls J7 (the S-CPU2 reply index w0 + 1), J8 (a dial step record's word + 1) and
-//         J7b (the IPI handler counted twice): golden reports the scenario on its output layer (the replayed calls'
-//         outcome digests); an inputs file in another format (an earlier recorded-calls format, om1-stage2-calls/2) is
-//         refused before its first action (NC-FMT).
+//   cli6  the permanent controls J7 (the S-CPU2 record of a post left to native CPU 2: post_d0 + 1), J8 (a dial step
+//         record's word + 1) and J7b (the IPI handler counted twice): golden reports the scenario on its output layer
+//         (the replayed calls' outcome digests, whose play.xcpu carries every lab.xcpu_log record); an inputs file in
+//         another format (an earlier recorded-calls format, om1-stage2-calls/2) is refused before its first action
+//         (NC-FMT). J7 once mutated the stand-in's reply record (index w0 + 1), but CPU 2 runs natively by default on
+//         E143 (--cpu2 auto), switch-scp included, so that record was never made and the control was vacuous.
 // Needs emu/golden.json; writes its files to emu/out/test-cli*/ (gitignored, firmware-derived) and removes them.
 //   node emu/test/test_cli.mjs
 import fs from 'node:fs';
@@ -30,23 +32,29 @@ const sh = (cmd, args) => spawnSync(cmd, args, { cwd: REPO, encoding: 'utf8', ma
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 
 // A copy of emu (without out/) under root/<name>/emu with one source replacement.
-function mutant(root, name, file, oldText, newText) {
+export function mutant(root, name, file, oldText, newText) {
   const d = path.join(root, name);
   fs.mkdirSync(path.join(d, 'emu/out'), { recursive: true });
   for (const x of ['bin', 'src', 'scenarios', 'test', 'refs', 'checks', 'host', 'web', 'package.json', 'golden.json']) if (fs.existsSync(path.join(J, x))) fs.cpSync(path.join(J, x), path.join(d, 'emu', x), { recursive: true });
-  for (const x of ['unpacked']) fs.symlinkSync(path.join(REPO, x), path.join(d, x));
+  // (BLOBS.sha256: the start of every session reads it for the .BIN's path, checks/lib/env.mjs loadRomTail)
+  for (const x of ['unpacked', 'BLOBS.sha256']) fs.symlinkSync(path.join(REPO, x), path.join(d, x));
   const f = path.join(d, 'emu', file), t = fs.readFileSync(f, 'utf8');
   if (t.split(oldText).length !== 2) throw new Error(`mutant ${name}: ${file} does not hold the text once`);
   fs.writeFileSync(f, t.replace(oldText, newText));
   return path.join(d, 'emu');
 }
 // bin/golden.mjs check of one session in the copy emu dir m: null when it reports the session with every layer of
-// `layers` changed (and exits 1 when one of them gates), else what it reported
-function goldenReports(m, session, layers) {
+// `layers` changed (and exits 1 when one of them gates), else what it reported; with no layers, when it reports the
+// session identical. A session that threw is no such report, whatever changed, but where the control is that it throws:
+// threw is then the exception's [class, message], since one that throws for another reason changes the same layers
+function goldenReports(m, session, layers, threw = null) {
   const r = spawnSync('node', [path.join(m, 'bin/golden.mjs'), 'check', session], { cwd: path.dirname(m), encoding: 'utf8', maxBuffer: 1 << 28 });
   const line = r.stdout.split('\n').find((l) => l.startsWith(`${session}: `)) ?? '';
   const changed = /\(([\w, ]+) changed\)$/.exec(line)?.[1].split(', ') ?? [];
   const gates = layers.some((k) => ['screen', 'devices', 'output'].includes(k));
+  const div = path.join(m, 'out/golden/current', `${session}.divergence.json`), stop = fs.existsSync(div) ? readJson(div).exception ?? {} : null;
+  if (stop ? !threw || stop.class !== threw[0] || !threw[1].test(stop.message) : threw) return stop ? `${session} threw ${stop.class}: ${String(stop.message).slice(0, 300)}${threw ? `, want ${threw[0]} ${threw[1]}` : ''}` : `${session} did not throw`;
+  if (!layers.length) return r.status === 0 && line === `${session}: identical` ? null : `golden exit ${r.status}, line ${JSON.stringify(line)}, want identical`;
   if (layers.every((k) => changed.includes(k)) && r.status === (gates ? 1 : 0)) return null;
   return `golden exit ${r.status}, line ${JSON.stringify(line)}, want ${layers.join(', ')} changed\n${r.stdout.slice(-300)}${r.stderr.slice(-300)}`;
 }
@@ -77,7 +85,7 @@ export function cli() {
   if (r.status !== 1 || !/kernel-1: THREW FirmwareError/.test(r.stdout) || !/kernel-7: THREW FirmwareError/.test(r.stdout)) bad.push(`throwing scenarios: exit ${r.status}, want 1 and a THREW line for each\n${r.stdout}${r.stderr.slice(-300)}`);
   if (doc?.exception?.class !== 'FirmwareError') bad.push(`kernel-1 divergence file: ${JSON.stringify(doc?.exception ?? null).slice(0, 300)}`);
   if (!fs.existsSync(path.join(out, 'kernel-1.partial.json')) || !fs.existsSync(path.join(out, 'kernel-7.divergence.json'))) bad.push('throwing scenarios: partial trace of kernel-1 or the kernel-7 divergence file missing');
-  const g = goldenReports(mb, 'kernel-1', ['devices']);
+  const g = goldenReports(mb, 'kernel-1', ['devices'], ['FirmwareError', /./]);
   if (g) bad.push(`golden on the throwing kernel-1: ${g}`);
   fs.rmSync(root, { recursive: true, force: true });
   return { checks: 10, bad };
@@ -90,7 +98,7 @@ export function cli2() {
   fs.mkdirSync(root, { recursive: true });
   // a wrong OSD fill colour: golden's screen layer
   const mf = mutant(root, 'fill', 'src/dev/engine.mjs', 'const row = new Uint8Array(width).fill(w[1]);', 'const row = new Uint8Array(width).fill(w[1] ^ 1);');
-  const g = goldenReports(mf, 'osd', ['screen']);
+  const g = goldenReports(mf, 'osd', ['screen'], ['AssertionError', /^buffer \d+: first difference at x=\d+ y=\d+: engine \d+ reference \d+/]);   // (the scenario compares its pixels with refs/ and stops)
   if (g) bad.push(`golden on the osd fill mutant: ${g}`);
   const before = fs.readFileSync(path.join(mf, 'golden.json'), 'utf8');
   const r = sh('node', [path.join(mf, 'bin/golden.mjs'), 'record', '--tooling-only', '--reason', 'a control', 'osd']);
@@ -191,10 +199,11 @@ export function cli6() {
   const root = path.join(J, 'out/test-cli6');
   fs.rmSync(root, { recursive: true, force: true });
   fs.mkdirSync(root, { recursive: true });
-  // Each harness-side change golden must report.
+  // Each harness-side change golden must report. J7: switch-scp's GUI posts to CPU 2, which runs natively (--cpu2
+  // auto on E143), so its harness-side record is the native one (play.mjs _s_cpu2), not the stand-in's reply record.
   const controls = [
-    ['j7', 'switch-scp', 'index: w0, bit: bit0 };', 'index: w0 + 1, bit: bit0 };', ['output']],
-    ['j8', 'inputs', 'dial: { slot, word: h8(word), count: 1 }', 'dial: { slot, word: h8(word + 1), count: 1 }', ['output']],
+    ['j7', 'switch-scp', 'native: true, post_d0: r.d0 });', 'native: true, post_d0: r.d0 + 1 });', ['output']],
+    ['j8', 'inputs', 'dial: { slot, word: h8(word), count: 1,', 'dial: { slot, word: h8(word + 1), count: 1,', ['output']],
     ['j7b', 'switch-scp', 'lab.ipi_handler_runs += 1;', 'lab.ipi_handler_runs += 2;', ['output']],
   ];
   for (const [id, scenario, oldText, newText, layers] of controls) {

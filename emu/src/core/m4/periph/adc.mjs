@@ -3,8 +3,9 @@
 // conversions started by software (ADSTART with CFGR.EXTEN 0): the sequence SQR1..SQR4 converted one channel at a time,
 // each result in DR with EOC (and EOS after the last), CONT repeating the sequence, OVR when a result finds EOC still
 // set, DMA requests when CFGR.DMAEN, the interrupt (IRQ 18) from ISR & IER. A conversion takes a fixed CONV_CYCLES
-// core cycles (I: sampling time and the ADC clock are not modelled). Injected conversions, hardware triggers,
-// watchdogs' thresholds and oversampling are not modelled (Unmodelled when started or enabled). What each channel
+// core cycles (I: sampling time and the ADC clock are not modelled). Injected conversions, hardware triggers, the
+// analog watchdogs, oversampling, discontinuous mode, auto-delayed conversion, channel offsets and differential
+// inputs are not modelled (Unmodelled when a conversion starts with one enabled, refuse). What each channel
 // reads is the board's: analog(channel) gives a 12-bit value; the default reads 0 on every channel (?: the SCPU's
 // analog inputs, battery temperature among them, docs/om1-scpu-spec.md section 4.2, are not known).
 import { Regs, Unmodelled, merge } from './regs.mjs';
@@ -14,6 +15,7 @@ export const ISR = 0x00, IER = 0x04, CR = 0x08, CFGR = 0x0c, CFGR2 = 0x10, SMPR1
   JDR1 = 0x80, AWD2CR = 0xa0, AWD3CR = 0xa4, DIFSEL = 0xb0, CALFACT = 0xb4, CSR = 0x300, CCR = 0x308, CDR = 0x30c;
 const ADRDY = 1, EOSMP = 2, EOC = 4, EOS = 8, OVR = 16;
 const ADEN = 1, ADDIS = 2, ADSTART = 4, JADSTART = 8, ADSTP = 16, JADSTP = 32, ADCAL = 1 << 31;
+const AUTDLY = 1 << 14, DISCEN = 1 << 16, AWD1EN = 1 << 23, JAUTO = 1 << 25, OFFSET_EN = 1 << 31;    // CFGR, OFRx
 export const CONV_CYCLES = 200;
 
 const PLAIN = [CFGR2, SMPR1, SMPR2, TR1, TR2, TR3, SQR1, SQR2, SQR3, SQR4, JSQR, OFR1, OFR1 + 4, OFR1 + 8, OFR1 + 12,
@@ -61,19 +63,29 @@ export class Adc extends Regs {
     v &= mask;
     switch (off) {
       case ISR: this.isr &= ~v; this.update(); return;
-      case IER: this.ier = v & 0x7ff; this.update(); return;
-      case CR: return this.writeCr(v);
+      case IER: this.ier = merge(this.ier, v, mask, 0x7ff); this.update(); return;
+      case CR: return this.writeCr(v, mask);
       case CFGR:
         this.cfgr = merge(this.cfgr, v, mask);
+        if (this.cr & ADSTART) this.refuse();
         return;
       case DR: case CSR: case CDR: return;
     }
     if (this.r.has(off)) { this.r.set(off, merge(this.r.get(off), v, mask)); return; }
     throw this.missing(off, true, v);
   }
-  writeCr(v) {
-    let cr = this.cr;
-    cr = (cr & ~(0x30000000 | (1 << 30))) | (v & (0x30000000 | (1 << 30)));   // DEEPPWD, ADVREGEN, ADCALDIF
+  // the configuration a regular conversion would run with, where this model would give another result
+  refuse() {
+    const on = (off, bits) => (this.r.get(off) & bits) !== 0, c = this.cfgr;
+    if ((c >>> 10) & 3) throw new Unmodelled('ADC hardware trigger (CFGR.EXTEN)');
+    if (c & (AUTDLY | DISCEN | AWD1EN | JAUTO)) throw new Unmodelled(`ADC auto-delay, discontinuous mode, analog watchdog 1 or automatic injection (CFGR 0x${c.toString(16)})`);
+    if (on(CFGR2, 3)) throw new Unmodelled('ADC oversampling (CFGR2)');
+    if (on(AWD2CR, -1) || on(AWD3CR, -1)) throw new Unmodelled('ADC analog watchdog 2 or 3 (AWD2CR, AWD3CR)');
+    if ([0, 4, 8, 12].some((o) => on(OFR1 + o, OFFSET_EN))) throw new Unmodelled('ADC channel offset (OFR1..OFR4)');
+    if (on(DIFSEL, -1)) throw new Unmodelled('ADC differential inputs (DIFSEL)');
+  }
+  writeCr(v, mask) {
+    let cr = merge(this.cr, v, mask, 0x70000000);   // DEEPPWD, ADVREGEN, ADCALDIF
     if (v & ADCAL) { /* calibration completes at once; CALFACT stays */ }
     if (v & ADEN) { cr |= ADEN; this.isr |= ADRDY; }
     if (v & ADDIS) { cr &= ~(ADEN | ADSTART); this.ev = this.sched.cancel(this.ev); }
@@ -81,7 +93,7 @@ export class Adc extends Regs {
     if (v & ADSTP) { cr &= ~ADSTART; this.ev = this.sched.cancel(this.ev); }
     this.cr = cr;
     if ((v & ADSTART) && (cr & ADEN) && !(cr & ADSTART)) {
-      if ((this.cfgr >>> 10) & 3) throw new Unmodelled('ADC hardware trigger (CFGR.EXTEN)');
+      this.refuse();
       this.cr |= ADSTART; this.seq = 0;
       this.ev = this.sched.after(CONV_CYCLES, () => this.convert(), 'ADC conversion');
     }

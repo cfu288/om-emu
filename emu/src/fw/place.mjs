@@ -3,20 +3,28 @@
 // placed in), so that one port can place E143's addresses in a model (bin/port.mjs) and a reference model's addresses
 // in another (a chained port, MODELS port_via). The images are Buffers: a as the map reads it (E143's raw block, or a
 // model's run-time image), b as the model's run-time image (its preload rows at their run-time addresses).
-import { dataBest, callBest, CODE_BASE } from './xmap.mjs';
+import { dataBest, callBest, CODE_BASE, usedLength } from './xmap.mjs';
 import { insnLength } from '../core/cpu.mjs';
-import { cached, alias, callAt, valueAt } from './facts.mjs';
+import { cached, alias, valueAt } from './facts-const.mjs';
+import { callAt } from './facts-scan.mjs';
 
-// a block's used length: its bytes up to the 0xff fill at the end
-export const usedLength = (img) => { let n = img.length; while (n > 0 && img[n - 1] === 0xff) n--; return n; };
 // a target of a's paired calls that the pairs send to b at least twice in all (map.calls, map.ext entries)
 export const pairedTwice = (m) => { let n = 0; for (const k of m.values()) n += k; return n >= 2; };
-export const inDram = (v) => (v >= 0x60000000 && v < 0x78000000) || (v >= 0xa0000000 && v < 0xb8000000);   // 384 MiB, both views
+// whether an address lies in a build's DRAM, in both views (cached 0x60000000.., uncached 0xa0000000..), for a DRAM of
+// size bytes: the build's src/fw/board.mjs dram_size (512 MiB on the E143 family and the 0x60400020 bodies, 256 MiB on
+// E144; bin/port.mjs passes the size of the build the addresses are written against, a). At most 512 MiB, where the
+// cached view meets 0x80000000.
+export function dramTest(size) {
+  if (!Number.isInteger(size) || size <= 0 || size > 0x20000000) throw new Error(`src/fw/place.mjs: DRAM size ${size} is not 1..512 MiB`);
+  const cachedEnd = 0x60000000 + size, uncachedEnd = 0xa0000000 + size;
+  return (v) => (v >= 0x60000000 && v < cachedEnd) || (v >= 0xa0000000 && v < uncachedEnd);
+}
 
 // The map's seeds in a for a set of a's addresses (bin/port.mjs: the lab's literals; a chained port: the reference's
-// own placements), and the entries of a's called functions (alignPlace): {seeds, entries}.
-export function seedsFor(a, baseA, addrs) {
-  const aUsed = usedLength(a);
+// own placements), and the entries of a's called functions (alignPlace): {seeds, entries}. dramSize: a's DRAM size
+// (dramTest).
+export function seedsFor(a, baseA, addrs, dramSize) {
+  const aUsed = usedLength(a), inDram = dramTest(dramSize);
   // an address in its disassembly notation (CODE_BASE + offset) or in its run-time copy (baseA + offset)
   const inCode = (v) => v > CODE_BASE && v < CODE_BASE + aUsed, inCopy = (v) => v > baseA && v < baseA + aUsed;
   const seeds = [0];
@@ -36,7 +44,7 @@ export function seedsFor(a, baseA, addrs) {
 // the functions an image's code calls (call / calls d16 / d32 targets, by byte scan with src/fw/facts.mjs callAt):
 // offset -> number of calls; found once per image (the Map is shared, not to be changed)
 const calledOf = new WeakMap();
-export function calledOffsets(img) {
+function calledOffsets(img) {
   if (calledOf.has(img)) return calledOf.get(img);
   const used = usedLength(img), n = new Map();
   calledOf.set(img, n);
@@ -69,20 +77,21 @@ const skel = (b, o) => { const op = b[o]; return (op >= 0xf0 && op <= 0xfe && op
 // -> {to: hex or null}), then the rules (the resource loader's pairs, loaderPairs: address -> address; the other
 // rules' pairs, rulePairs: address -> {to, how}, bin/port.mjs; the lab's scratch, scratch: src/fw/board.mjs scratch or
 // null), then a reference's override carried over (carried: address -> {to: number or null, how}, carryOverrides'),
-// then mapPlace, what the map answers. entries: seedsFor's.
-// What the map answers outside the scratch is a function of the two images, their bases, the map and the entries: each
-// answer is found once for every placer of that map with the same images, bases and entries (bin/port.mjs places
-// through the direct map in the chained port and in the body's own placement, and several bodies in one process
-// through a reference's map again); the answers are shared, not to be changed.
-const answers = new WeakMap();                     // map -> [{a, b, baseA, baseB, entries, known: address -> answer}]
-function answersOf({ a, b, baseA, baseB, map, entries }) {
+// then mapPlace, what the map answers. entries: seedsFor's. dramSize: a's DRAM size (dramTest), which bounds the
+// addresses of a placed as DRAM data.
+// What the map answers outside the scratch is a function of the two images, their bases, the map, the entries and a's
+// DRAM size: each answer is found once for every placer of that map with the same images, bases, entries and size
+// (bin/port.mjs places through the direct map in the chained port and in the body's own placement, and several bodies
+// in one process through a reference's map again); the answers are shared, not to be changed.
+const answers = new WeakMap();                     // map -> [{a, b, baseA, baseB, entries, dramSize, known: address -> answer}]
+function answersOf({ a, b, baseA, baseB, map, entries, dramSize }) {
   let l = answers.get(map); if (!l) answers.set(map, l = []);
-  let m = l.find((x) => x.a === a && x.b === b && x.baseA === baseA && x.baseB === baseB && x.entries === entries);
-  if (!m) l.push(m = { a, b, baseA, baseB, entries, known: new Map() });
+  let m = l.find((x) => x.a === a && x.b === b && x.baseA === baseA && x.baseB === baseB && x.entries === entries && x.dramSize === dramSize);
+  if (!m) l.push(m = { a, b, baseA, baseB, entries, dramSize, known: new Map() });
   return m.known;
 }
-export function placer({ a, b, baseA, baseB, map, entries, scratch = null, loaderPairs = new Map(), rulePairs = new Map(), overrides = new Map(), carried = new Map() }) {
-  const aUsed = usedLength(a);
+export function placer({ a, b, baseA, baseB, map, entries, dramSize, scratch = null, loaderPairs = new Map(), rulePairs = new Map(), overrides = new Map(), carried = new Map() }) {
+  const aUsed = usedLength(a), inDram = dramTest(dramSize);
   const inCode = (v) => v > CODE_BASE && v < CODE_BASE + aUsed, inCopy = (v) => v > baseA && v < baseA + aUsed;
   // The flash library (memcpy, memset, the core-id getter, ...) is outside the image: E143 runs it from flash
   // 0x5000xxxx, E144 from RAM 0x4700xxxx (src/fw/board.mjs library). The lab names it in the disassembly notation
@@ -94,8 +103,11 @@ export function placer({ a, b, baseA, baseB, map, entries, scratch = null, loade
 
   const voted = (v) => { const d = dataBest(map.data, v); return d && d.votes * 2 > d.total ? d.to >>> 0 : null; };
   // Data the map has no vote for moves with its section: the delta of the nearest voted addresses on both sides
-  // (within 64 KB) when they agree, or of one within 4 KB.
-  const votedKeys = [...map.data.keys()].filter((k) => voted(k) !== null && inDram(k)).sort((x, y) => x - y);
+  // (within 64 KB) when they agree, or of one within 4 KB. The keys are the addresses as a's code loads them, so an
+  // uncached variable's neighbours are looked for in its own view (0xa...); a vote that takes a key to the other view
+  // gives no section's delta.
+  const uncached = (v) => v >= 0xa0000000;
+  const votedKeys = [...map.data.keys()].filter((k) => { const t = voted(k); return t !== null && inDram(k) && uncached(t) === uncached(k); }).sort((x, y) => x - y);
   function nearDelta(v) {
     let lo = 0, hi = votedKeys.length;
     while (lo < hi) { const m = (lo + hi) >> 1; if (votedKeys[m] < v) lo = m + 1; else hi = m; }
@@ -104,6 +116,29 @@ export function placer({ a, b, baseA, baseB, map, entries, scratch = null, loade
     if (below !== null && above !== null && v - below < 0x10000 && above - v < 0x10000 && d(below) === d(above)) return { delta: d(below), how: 'near' };
     for (const k of [below, above]) if (k !== null && Math.abs(v - k) < 0x1000) return { delta: d(k), how: 'near1' };
     return null;
+  }
+  // A vote in a's image copy with no majority (two of b's addresses tied for the most votes, or none with more than
+  // half): the code loads the address, so it is data, which moves with its neighbours: the delta both sides agree on
+  // (nearDelta's 'near'), or one neighbour's within 4 KB ('near1') where that lands on an address with the most votes;
+  // otherwise it is unplaced. The walks' pairing is never its answer: they pair a copy's data bytes as instructions,
+  // and took E143's SD mount state word 0x60360bfc, voted 4 and 4 for E122's 0x616022e4 and 0x616022d8, to
+  // 0x601f1e06, bytes of E122's image copy (X: the re-port at 4e08ef9, docs/model-survey.md finding 155); the
+  // neighbours 0x60360bf8 and 0x60360c00, voted 4 of 4 for 0x616022d4 and 0x616022dc, give 0x616022d8, where the mount
+  // state's setter stores for medium 4 (src/fw/facts.mjs mountState, D). Nor need a tied vote be the answer where both
+  // sides agree: E143's REC_IMAGE queue word 0x60043250 is voted 4 and 4 on E146 for 0x6004328c (REC_FILE's queue
+  // word) and 0x600432a0, and its queue word is 0x6004328e (src/fw/facts.mjs rec_image task.queue, D), which the
+  // neighbours 0x6004324e and 0x60043252 give (X). One neighbour alone is weaker: on E145 E143's WB_MOV task id word
+  // 0x60043604 (src/lab/cpu2.mjs CPU2_STARTS), voted 4 and 4 for 0x60041996 and 0x60041994, has one neighbour's delta,
+  // to 0x60041990, and its own is 0x60041994 (D: its two loads, the boot stage's start 0x50184798 in E143's form at
+  // 0x501e9159, and 0x502f117d 0x48 bytes after MVR_MAIN's id word's 0x502f1135, as E143's 0x5042fa13 after
+  // 0x5042f9cb). Returns undefined where v has no vote, null where the neighbours give no answer, else {to, how}.
+  function splitVote(v) {
+    const m = map.data.get(v >>> 0); if (!m) return undefined;
+    const n = nearDelta(cached(v)); if (n === null) return null;
+    const to = (v + n.delta) >>> 0;
+    if (n.how === 'near') return { to, how: 'near' };
+    let top = 0; for (const k of m.values()) top = Math.max(top, k);
+    return m.get(to) === top ? { to, how: n.how } : null;
   }
   // Data in a's image copy with no vote and no agreeing neighbours: its bytes looked for in b, every word that looks
   // like an address masked (the pointers a table holds move), near where the nearest vote puts it.
@@ -200,12 +235,13 @@ export function placer({ a, b, baseA, baseB, map, entries, scratch = null, loade
       const span = (x + 32 - fa) * 1.5 + 64;
       for (let o = fb; o < fb + span && ib.length < 6000; o += ilen(b, o)) ib.push(o);
       const n = ia.length, m = ib.length, L = new Uint16Array((n + 1) * (m + 1));
+      const sa = ia.map((o) => skel(a, o)), sb = ib.map((o) => skel(b, o));
       for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
-        L[i * (m + 1) + j] = skel(a, ia[i]) === skel(b, ib[j]) ? L[(i + 1) * (m + 1) + j + 1] + 1 : Math.max(L[(i + 1) * (m + 1) + j], L[i * (m + 1) + j + 1]);
+        L[i * (m + 1) + j] = sa[i] === sb[j] ? L[(i + 1) * (m + 1) + j + 1] + 1 : Math.max(L[(i + 1) * (m + 1) + j], L[i * (m + 1) + j + 1]);
       }
       if (L[0] < n * 0.7) continue;                   // the bodies are not the same function
       for (let i = 0, j = 0; i < n && j < m;) {
-        if (skel(a, ia[i]) === skel(b, ib[j]) && L[i * (m + 1) + j] === L[(i + 1) * (m + 1) + j + 1] + 1) {
+        if (sa[i] === sb[j] && L[i * (m + 1) + j] === L[(i + 1) * (m + 1) + j + 1] + 1) {
           if (ia[i] === x) return { to: (base + ib[j]) >>> 0, how: 'align' };
           if (ia[i + 1] === x && E[lo - 1] === x && isReturn(a, ia[i]) && j + 1 < m && calledInB(ib[j + 1])) return { to: (base + ib[j + 1]) >>> 0, how: 'align' };
           i++; j++;
@@ -225,11 +261,11 @@ export function placer({ a, b, baseA, baseB, map, entries, scratch = null, loade
   const straight = (o) => !callAt(b, o) && !isReturn(b, o) && !(b[o] >= 0xc0 && b[o] <= 0xcc) && b[o] !== 0xdc && !(b[o] === 0xf0 && b[o + 1] >= 0xf0);
   function entryOf(x, o) {
     if (!isEntry(x) || calledInB(o)) return null;
-    for (let q = o - 1; q >= o - ENTRY_SNAP; q--) {
+    for (let q = o - 1; q >= 0 && q >= o - ENTRY_SNAP; q--) {
       if (!calledInB(q)) continue;
       let p = q;
       while (p < o && straight(p)) p += ilen(b, p);
-      return p === o ? { to: (CODE_BASE + q) >>> 0, how: 'code-entry' } : null;
+      if (p === o) return { to: (CODE_BASE + q) >>> 0, how: 'code-entry' };
     }
     return null;
   }
@@ -248,7 +284,7 @@ export function placer({ a, b, baseA, baseB, map, entries, scratch = null, loade
     return e !== undefined && e !== o;
   }
   const inScratch = (v) => scratch !== null && v >= scratch.from && v < scratch.from + scratch.size;
-  const known = answersOf({ a, b, baseA, baseB, map, entries });
+  const known = answersOf({ a, b, baseA, baseB, map, entries, dramSize });
   function place(v) {
     if (overrides.has(v)) { const o = overrides.get(v); return { to: o.to === null ? null : parseInt(o.to, 16) >>> 0, how: 'override' }; }
     if (loaderPairs.has(v)) return { to: loaderPairs.get(v), how: 'res-loader' };
@@ -284,16 +320,25 @@ export function placer({ a, b, baseA, baseB, map, entries, scratch = null, loade
       const d = voted(v); if (d !== null) return { to: d, how: 'vote' };
       return alignPlace(v, CODE_BASE) ?? { to: null };
     }
-    // in the copy, data first: an address the code loads is the votes' (the walks also pair data bytes as instructions)
-    if (inCopy(v)) { const d = voted(v); if (d !== null) return { to: d, how: 'vote' }; const o = map.code[v - baseA]; if (o >= 0) return { to: (baseB + o) >>> 0, how: 'code' }; }
+    // in the copy, data first: an address the code loads is the votes', or its neighbours' where its vote has no
+    // majority (splitVote; the walks also pair data bytes as instructions)
+    if (inCopy(v)) {
+      const d = voted(v); if (d !== null) return { to: d, how: 'vote' };
+      const t = splitVote(v); if (t !== undefined) return t ?? { to: null };
+      const o = map.code[v - baseA]; if (o >= 0) return { to: (baseB + o) >>> 0, how: 'code' };
+    }
     if (inCopy(v) || inDram(v)) {
       let d = voted(v);
       if (d !== null) return { to: d, how: 'vote' };
       d = voted(alias(v));
       if (d !== null) return { to: alias(d), how: 'alias' };
       if (inCopy(v)) { const c = contentPlace(v); if (c !== null) return { to: c, how: 'content' }; }
-      const n = nearDelta(cached(v));
-      if (n !== null) return { to: (v + n.delta) >>> 0, how: n.how };
+      // an uncached variable moves only where both sides agree and a's code names it and b's the answer (E143's 0xa32daba8
+      // on E147, 4 bytes from a vote on either side: 0xa32d9d0c, the load at 0x50157175 for E143's at 0x5014c0de, D). The
+      // sides alone are not enough: a variable b lacks lies between two that moved together (E143's 0xa32df1fc, stored at
+      // 0x50024ef0: both sides agree on eight bodies, whose code names none of the answers, X)
+      const n = nearDelta(v), to = n && (v + n.delta) >>> 0;
+      if (n !== null && (!uncached(v) || (n.how === 'near' && wordAt(a, v).length > 0 && wordAt(b, to).length > 0))) return { to, how: n.how };
       // a's own address is the model's only where nothing moved it: never in a's image copy, which is another
       // build's layout even at a's base (E139, E134, E137, E125 and E145 hold unrelated bytes at E143's menu tables,
       // X), so an address there that nothing places is unplaced

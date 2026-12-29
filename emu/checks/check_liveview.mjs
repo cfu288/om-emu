@@ -2,7 +2,7 @@
 // The live-view checks: M7's live view through the firmware's own API (the TH API 0x501c3f4d, the
 // bus window 0x50036da4, the live-view banks) on the JS lab, checked against the register formulas and the CMM table
 // readers of refs/liveview.mjs and, for composites, check_display's reference(). Groups G1..G8 with their report lines;
-// every assert is a predicate of checks/lib/pred.mjs. Pinned observations compare with checks/fixtures/check_liveview_notes.txt;
+// every assert is a comparison of checks/lib/eq.mjs. Pinned observations compare with checks/fixtures/check_liveview_notes.txt;
 // --write-notes writes them to OM_NOTES_DIR (refused without it). PNGs go to OM_CHECK_OUT.
 //   node emu/checks/check_liveview.mjs [--seed N] [--write-notes | --only G3,G5] [--kernel native|none]
 import fs from 'node:fs';
@@ -10,7 +10,7 @@ import path from 'node:path';
 import { REPO, FIXTURES, labEnv, loadImage, runMain, SystemExit } from './lib/env.mjs';
 import { parseArgs } from './lib/args.mjs';
 import { newRandom } from './lib/rngtape.mjs';
-import { pred, fault } from './lib/pred.mjs';
+import { eq, fault } from './lib/eq.mjs';
 import { write_png } from './lib/png.mjs';
 import * as CD from './check_display.mjs';
 import * as D from '../src/lab/display.mjs';
@@ -23,6 +23,7 @@ import { show, asText } from '../src/util/show.mjs';
 import { pack } from '../src/util/bytes.mjs';
 import { hex } from '../src/util/hex.mjs';
 import * as LV from '../refs/liveview.mjs';
+import { mainUrl } from '../host/ismain.mjs';
 
 const NOTES_FILE = path.join(FIXTURES, 'check_liveview_notes.txt');
 const OUT = process.env.OM_CHECK_OUT ? path.resolve(process.env.OM_CHECK_OUT) : path.join(REPO, 'emu/out/checks/js/manual');
@@ -40,7 +41,7 @@ const hx = (v) => (regValue(v) >>> 0).toString(16);           // f'{v:x}'
 const env = () => labEnv();
 const withLab = (lab, fn) => { try { return fn(lab); } finally { lab.close(); } };
 function check(cond, what = null) {
-  if (!pred(!!cond, 2)) { const w = typeof what === 'function' ? what() : what; throw new AssertionError(w === null ? '' : asText(w)); }
+  if (!eq(!!cond, true, 2)) { const w = typeof what === 'function' ? what() : what; throw new AssertionError(w === null ? '' : asText(w)); }
 }
 const note = (key, value) => NOTES.push([key, asText(value)]);
 const sortStr = (xs) => [...xs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -64,7 +65,6 @@ function scaled_request(device, address, crop = D.LV_SCALED_CROP) {
   const [src, dst, at] = D.LV_SCALED[device];
   return D.ThRequest.scaled(D.DEVICE[device].mask, address, crop, src, dst, at);
 }
-const mapDiff = (a, b) => { const out = new Map(); for (const [k, v] of b) if (a.get(k) !== v) out.set(k, [a.get(k), v]); return out; };
 
 // ----------------------------------------------------------------------------------- G1
 function g1_bus(lab) {
@@ -102,16 +102,23 @@ function g1_bus(lab) {
   lab.bus_write(0x98D4D800, new Uint8Array(256));
   n += 1;
   check(lab.sim.u32(D.BUS_WINDOW_REG) === 0x17161514);
-  check(CD.cpu(lab, LOAD, 0xB8000000).fault === 2);
+  // The reset segment 0x17 is DRAM on a 512 MiB body (MM's bank 0, src/fw/facts.mjs mmDramSize): the window's first
+  // word loads. Segment 0x12 (bus 0x90000000) is backed by nothing: through the window a load faults and the debugger
+  // read fails.
+  check(CD.cpu(lab, LOAD, 0xB8000000).fault === 0);
+  const unbacked = lab.bus_map(0x90000000);
   try {
-    lab.sim.read(0xB8000000, 4);
-    throw new AssertionError('debugger read of an unbacked window segment succeeded');
-  } catch (e) { if (e?.name !== 'RuntimeError') throw e; }
+    check(CD.cpu(lab, LOAD, unbacked).fault === 2);
+    try {
+      lab.sim.read(unbacked, 4);
+      throw new AssertionError('debugger read of an unbacked window segment succeeded');
+    } catch (e) { if (e?.name !== 'RuntimeError') throw e; }
+  } finally { lab.bus_unmap(); }
   check(CD.cpu(lab, STORE, 0x9810005C, 0x17161514).fault === 2);
   check(CD.cpu(lab, STORE, D.BUS_WINDOW_REG, 0x13161515).fault === 2);
   check(lab.sim.u32(D.BUS_WINDOW_REG) === 0x17161514);
   check(CD.cpu(lab, STORE, 0x9810004C, 0).fault === 2);
-  if (fault('liveview-winreg')) CD.cpu(lab, STORE, D.BUS_WINDOW_REG, 0x14161514);   // JS-only fault point (pred.mjs)
+  if (fault('liveview-winreg')) CD.cpu(lab, STORE, D.BUS_WINDOW_REG, 0x14161514);   // JS-only fault point (eq.mjs)
   check(CD.cpu(lab, LOAD, 0x98100058).d0 === 0x17161514);
   n += 6;
   return [n, rows];
@@ -122,7 +129,7 @@ function g2_dma_map(seed) {
   const [lab, record] = CD.flow('tft', seed, { gui: 'random', out: OUT });
   return withLab(lab, () => {
     const out = ['M3 TFT flow (check_display.flow, level-3 attach in bus DRAM): ' + record.compare];
-    for (const [bus, why] of [[0x90000000, 'unbacked bus'], [0x6D300000, 'cached alias of the IMG region']]) {
+    for (const [bus, why] of [[0x90000000, 'unbacked bus'], [0x8C000000, 'past the REC work pool']]) {
       lab.step(`IMG1DMASADR -> ${h8(bus)} (0x501e20c6)`, () => lab.call(D.IMG_ADDRESS, { d0: 2, d1: bus, a0: 0, a1: 0 }));
       const comp = lab.compose('tft');
       check(deepEqual(errnames(comp), ['DMA_RANGE']) && !CD.drawn_planes(comp).includes('IMG1'), () => [why, errnames(comp)]);
@@ -248,7 +255,7 @@ function g3_registers(lab, device, rng, nDomain = 60, nOutside = 20) {
     const expect = new Map(w0);
     for (const [kk, v] of want) expect.set(kk, v);
     const bad = new Map();
-    for (const [n, v] of w1) if (!pred(v === expect.get(n))) bad.set(n, [v !== null ? hex(v) : null, expect.get(n) !== null ? hex(expect.get(n)) : null]);
+    for (const [n, v] of w1) if (!eq(v, expect.get(n))) bad.set(n, [v !== null ? hex(v) : null, expect.get(n) !== null ? hex(expect.get(n)) : null]);
     check(!bad.size, () => `${device} case ${k} (${cat}) ${show(req)}: register (written, formula) ${show(bad)}`);
     check(img0(lab, c) === start, () => [k, hex(img0(lab, c)), hex(start)]);
     const latched = [...m1.keys()].filter((n) => m1.get(n) !== m0.get(n) && m1.get(n) !== w1.get(n));
@@ -262,7 +269,7 @@ function g3_registers(lab, device, rng, nDomain = 60, nOutside = 20) {
     for (let k = 0; k < recorded.length; k++) {
       const [, req, w0, w1, la] = recorded[k];
       const [want] = LV.th_formula(c, req, w0, { last_area: la, mutant });
-      if (pred([...want].some(([n, v]) => w1.get(n) !== v))) { killed.set(mutant, k); break; }
+      if (eq([...want].some(([n, v]) => w1.get(n) !== v), true)) { killed.set(mutant, k); break; }
     }
   }
   check(applicable.every((m) => killed.has(m)) && killed.size === applicable.length, () => ['mutants not detected', applicable.filter((m) => !killed.has(m))]);
@@ -282,7 +289,7 @@ function g3_registers(lab, device, rng, nDomain = 60, nOutside = 20) {
   const exp = new Map(w0);
   for (const [k, v] of want) exp.set(k, v);
   const bad = new Map();
-  for (const [n, v] of exp) if (!pred(w1.get(n) === v || n === 'IMG1PLANC')) bad.set(n, [w1.get(n), v]);
+  for (const [n, v] of exp) if (!eq(w1.get(n) === v || n === 'IMG1PLANC', true)) bad.set(n, [w1.get(n), v]);
   check(!bad.size && img0(lab, c) === start, () => bad);
   check(((w1.get('IMG1PLANC') ^ w0.get('IMG1PLANC')) & ~0x3000) === 0);
   const fmtLine = `layer_format 0 after IMG1FMT format 3: IMG1FMT 0x${hx(w0.get('IMG1FMT'))}, IMG1PLANC and IMG1DMASADR2 kept; layer_format 1 then == formulas (format 0)`;
@@ -801,8 +808,8 @@ export function main(argv) {
       const text = rows.map(([k, b, s]) => `${k} x 0x${hx(s)} at ${h8(b)}`).join(', ');
       console.log(`G1 bus map and window: ${n} checks (table 0x602c2d61 = ${text}; 0x50036da4 return and 0x98100058 by `
         + 'the spec formulas, restore 0x17161514; segments 0x14/0x15/0x16 = CPU 0xa0/0xa8/0xb0 DRAM; bus-only '
-        + 'RAM at 0x98d4d800 not aliased to DRAM; unbacked segment 0x17, offset 0x5c, byte 0 changed, '
-        + '0x9810004c all fault)');
+        + 'RAM at 0x98d4d800 not aliased to DRAM; the reset segment 0x17 is DRAM and loads; unbacked segment 0x12, offset 0x5c, byte 0 changed, '
+        + 'a 0 to 0x9810004c all fault)');
     }
     if (run('G2')) console.log('G2 VSC DMA map: ' + g2_dma_map(seed).join('; '));
     if (run('G3')) {
@@ -822,4 +829,4 @@ export function main(argv) {
   return 0;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) runMain('check_liveview.mjs', main);
+if (import.meta.url === mainUrl()) runMain('check_liveview.mjs', main);

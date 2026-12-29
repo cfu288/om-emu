@@ -41,8 +41,10 @@ export const FEATURES = new Map([['CTRL2', [0x1C0, 0x1C0]], ['CTRL3', [1, 1]], [
   ['VIDEOAREA3', [0x29, 0x08]],
   ...PLANES.map((p, i) => [`${p}HDLY`, [[0x2E, 0x2E, 0x2E, 0x2E, 0x30, 0x32][i], [0x2E, 0x2E, 0x2E, 0x2E, 0x30, 0x32][i]]]),
   ['MIXHDLY', [0x2E, 0x2E]], ['IMG1LPF', [0x100, 0x100]], ...[3, 4, 5, 6].map((n) => [`LPF${n}`, [0x100, 0x100]])]);
-// Opt-in assumptions (spec section 7): A15 also accepts CTRL3 = 0x41.
-export const OPT_IN_FEATURES = { A15: new Map([['CTRL3', 0x41]]) };
+// Opt-in assumptions (spec section 7): A15 also accepts CTRL3 = 0x41; A-IMGARGB-1 (docs/hle-gaps/4.2.md 4.2.14)
+// changes no register's accepted value, it adds a plane format to IMG2 (reference()), and A-IMGARGB-2 (4.2.28) that plane
+// scaled; A-EVFFIELDS-1 adds the two-field scan.
+export const OPT_IN_FEATURES = { A15: new Map([['CTRL3', 0x41]]), 'A-IMGARGB-1': new Map(), 'A-IMGARGB-2': new Map(), 'A-EVFFIELDS-1': new Map() };
 
 // Registers that must stay unwritten (A13): the names minus the three other classes (names: any iterable of names).
 export function unwritten_class(names) {
@@ -53,7 +55,7 @@ export function unwritten_class(names) {
 // The classes as checks/fixtures/om1-vsc-tables.c defines them (reg_class ranges, features[] values), by name.
 // src: the C file's text; names: Map offset -> name. Returns Map name -> [class, value pair or null].
 export function model_classes(names, src) {
-  const body = (table) => { const i = src.indexOf(table); if (i < 0) throw new ValueError(`${table} not in om1-vsc.c`); const rest = src.slice(i + table.length); return rest.slice(0, rest.indexOf('};')); };
+  const body = (table) => { const i = src.indexOf(table); if (i < 0) throw new ValueError(`${table} not in om1-vsc-tables.c`); const rest = src.slice(i + table.length); return rest.slice(0, rest.indexOf('};')); };
   const ranges = [...body('reg_class[] = {').matchAll(/\{ (0x[0-9A-F]+), (0x[0-9A-F]+), RC_(MODEL|STORED) \}/g)].map((m) => [parseInt(m[1], 16), parseInt(m[2], 16), m[3]]);
   const num = (t) => (t.startsWith('0x') ? parseInt(t, 16) : parseInt(t, 10));
   const fixed = new Map([...body('features[] = {').matchAll(/\{ (0x[0-9A-F]+), (0x[0-9A-F]+|\d+), (0x[0-9A-F]+|\d+) \}/g)].map((m) => [parseInt(m[1], 16), [num(m[2]), num(m[3])]]));
@@ -82,18 +84,23 @@ const getOf = (m) => (name) => { const v = m.get(name); return v === undefined ?
 // (1536 words, 6 banks of 256) and its written flags, and fetch(address, n) -> bytes, per the spec (check_display's
 // reference()). Returns [width, height, words (Uint32Array), drawn, skipped (Map plane -> why), traced (Set of output
 // pixel indices at which plane trace[0] sampled index trace[1])].
-export function reference(c, m, pal, palWritten, fetch, order = PLANES, trace = null, assume = []) {
+// A-EVFFIELDS-1: with SYNC1 bit 24 clear and SYNC4 set, two fields of VIDEOAREA2's height are scanned one after the other
+// and woven, field f's line k the picture's row 2 k + f. A plane starts on line AREA2 [31:16] of the first field and on
+// line AREA3 of the second, has AREA2 [15:0] lines in each, and its line i in field f takes the source row that a
+// progressive scan's line 2 i + f would. swapped weaves them the other way round (a test's control).
+export function reference(c, m, pal, palWritten, fetch, order = PLANES, trace = null, assume = [], swapped = false) {
   const get = getOf(m);
   const need = (name) => { const v = get(name); if (v === null) throw new Skip(`${name} never written`); return v; };
   const va1 = need('VIDEOAREA1'), va2 = need('VIDEOAREA2'), bg = need('BG');
-  if (!((need('SYNC1') >>> 24) & 1) || ((get('SYNC4') ?? 0) & 0x7FFF)) throw new Skip('field mode');
+  const single = (need('SYNC1') >>> 24) & 1, second = (get('SYNC4') ?? 0) & 0x7FFF, two = !single && second > 0;
+  if (two ? !assume.includes('A-EVFFIELDS-1') : !single || second) throw new Skip('field mode');
   const accepted = new Map();
   for (const a of assume) for (const [n, v] of OPT_IN_FEATURES[a]) accepted.set(n, v);
   let feature = !(c === 1 || c === 2);
   if (!feature) for (const [n, v] of FEATURES) if (get(n) !== v[c - 1] && !(accepted.has(n) && get(n) === accepted.get(n))) { feature = true; break; }
-  if (!feature) for (const n of unwritten_class([...m.keys()])) if (get(n) !== null) { feature = true; break; }
+  if (!feature) for (const n of unwritten_class([...m.keys()])) if (get(n) !== null && !(two && /^(IMG|OSD)[123]AREA3$/.test(n))) { feature = true; break; }
   if (feature) throw new Skip('feature register outside the observed state');
-  const ox = va1 >>> 16, width = va1 & 0xFFFF, oy = va2 >>> 16, height = va2 & 0xFFFF;
+  const ox = va1 >>> 16, width = va1 & 0xFFFF, oy = va2 >>> 16, height = (va2 & 0xFFFF) * (two ? 2 : 1);
   const out = new Uint32Array(width * height).fill(bg & 0xFFFFFF);
   const dmaen = need('DMAEN'), osdcp2 = get('OSDCP2');
   const drawn = [], skipped = new Map(), traced = new Set();
@@ -104,15 +111,24 @@ export function reference(c, m, pal, palWritten, fetch, order = PLANES, trace = 
       const osd = plane.startsWith('OSD'), n = Number(plane[3]) - 1;
       if (osd && (need('OSDFMT1') !== 0x111 || need('OSDFMT2') !== 0x11)) throw new Skip('OSDFMT');
       const a1 = need(`${plane}AREA1`), a2 = need(`${plane}AREA2`);
-      const x0 = (a1 >>> 16) - ox, w = a1 & 0xFFFF, y0 = (a2 >>> 16) - oy, h = a2 & 0xFFFF;
-      if (x0 < 0 || y0 < 0 || x0 + w > width || y0 + h > height) throw new Skip('outside the window');
+      const x0 = (a1 >>> 16) - ox, w = a1 & 0xFFFF, y0 = (a2 >>> 16) - oy, h = (a2 & 0xFFFF) * (two ? 2 : 1);
+      // [the plane's row j, the picture's row it shows on], in the order they are scanned
+      const scan = [];
+      if (!two) for (let j = 0; j < h; j++) scan.push([j, y0 + j]);
+      else for (const f of [0, 1]) {
+        const start = f ? need(`${plane}AREA3`) - need('VIDEOAREA3') : y0;
+        for (let i = 0; i < h / 2; i++) scan.push([2 * i + f, 2 * (start + i) + (swapped ? 1 - f : f)]);
+      }
+      if (x0 < 0 || x0 + w > width || scan.some(([, r]) => r < 0 || r >= height)) throw new Skip('outside the window');
       const planc = need(`${plane}PLANC`);
       if (planc === 0) continue;                       // A7: PLANC 0, the plane is not drawn
-      if (planc !== 0x100) throw new Skip('PLANC');
-      if (!osd && need(`${plane}FMT`) !== 0) throw new Skip('format');
+      const rgba = plane === 'IMG2' && planc === 0x1100 && assume.includes('A-IMGARGB-1');
+      if (planc !== 0x100 && !rgba) throw new Skip('PLANC');
+      if (!osd && need(`${plane}FMT`) !== (rgba ? 3 : 0)) throw new Skip('format');
       const address = need(`${plane}DMASADR`) * 16, ld = need(`${plane}DMALD`), bn = need(`${plane}DMABN`);
       const spos = Math.floor((get(osd ? 'OSDDMASPOS' : 'IMGDMASPOS') ?? 0) / 2 ** (8 * n)) & 0xFF;
       if (address >= 2 ** 32) throw new Skip('DMA fields');
+      if (rgba && (spos || address % 128)) throw new Skip('SPOS');
       // A18: the fetch starts SPOS pixels into the 128-byte burst that holds the address
       const sbytes = spos * (osd ? 1 : 2);
       if (spos || address % 128) {
@@ -127,7 +143,52 @@ export function reference(c, m, pal, palWritten, fetch, order = PLANES, trace = 
       const sh = rsz1 & 1 ? need(`${plane}RSZ2`) : 4096;
       const sv = rsz1 & 0x10 ? need(`${plane}RSZ4`) : unit;
       if ((plane === 'IMG1' || plane === 'IMG2') && ((get('PEAK1') ?? 0) & 0x11)) throw new Skip('PEAK1');
-      if (plane !== 'IMG1' && need(osd ? `O${n + 1}BC` : `${plane}BC`) !== 0x10F) throw new Skip('BC');
+      if (plane !== 'IMG1' && need(osd ? `O${n + 1}BC` : `${plane}BC`) !== 0x10F && !(two && get(osd ? `O${n + 1}BC` : `${plane}BC`) === 0x11F)) throw new Skip('BC');
+      if (rgba) {
+        // A-IMGARGB-1: a pixel is the bytes alpha, blue, green, red; out = (colour * alpha + under * (255 - alpha)) / 255 to
+        // the nearest, per component; a plane off 1:1 is defined only where all of it is transparent, and shows nothing.
+        // A-IMGARGB-2: off 1:1 each stored byte is the linear mix of its two nearest columns, then of the two nearest rows,
+        // each to the nearest, a half up; the source has ceil(outputs * step) columns and rows, and its last one repeats
+        const exact = sh === 4096 && sv === unit, across = Math.floor((w - 1) * sh / 4096) + 1, down = Math.floor((h - 1) * sv / unit) + 1;
+        if (4 * across > burst) throw new Skip('DMABN');
+        if (!exact && assume.includes('A-IMGARGB-2')) {
+          const size = (n, step) => Math.min(Math.ceil(n * step), Math.ceil((n - 1) * step) + 1);       // (no more than is taken)
+          const wide = size(w, sh / 4096), tall = size(h, sv / unit), src = [];
+          const two = (a, b, t) => Math.floor(a * (1 - t) + b * t + 0.5);
+          const across2 = (all) => Array.from({ length: w }, (_, i) => {
+            const x = i * sh / 4096, l = Math.floor(x), n = Math.min(l + 1, wide - 1);
+            return [0, 1, 2, 3].map((k) => two(all[4 * l + k], all[4 * n + k], x - l));
+          });
+          const line = (y) => (src[y] ??= across2(fetch(base + y * stride, 4 * wide)));
+          if (4 * wide > burst) throw new Skip('DMABN');
+          let any = false;
+          scan.forEach(([j, row]) => {
+            const y = j * sv / unit, u = Math.floor(y), a = line(u), b = line(Math.min(u + 1, tall - 1));
+            for (let i = 0; i < w; i++) {
+              const [alpha, blue, green, red] = a[i].map((v, k) => two(v, b[i][k], y - u)), at = row * width + x0 + i;
+              if (!alpha) continue;
+              any = true;
+              const top = bt601(red, green, blue), under = [0, 8, 16].map((sft) => (out[at] >>> sft) & 255);
+              out[at] = [0, 1, 2].reduce((word, k) => word | Math.round((top[k] * alpha + under[k] * (255 - alpha)) / 255) << (8 * k), 0);
+            }
+          });
+          if (any) drawn.push(plane);
+          continue;
+        }
+        const lines = Array.from({ length: down }, (_, j) => fetch(base + j * stride, 4 * across));
+        if (!exact && lines.some((l) => l.some((v, k) => k % 4 === 0 && v !== 0))) throw new Skip('RSZ');
+        if (!exact) continue;
+        scan.forEach(([j, row]) => {
+          const l = lines[j];
+          for (let i = 0; i < w; i++) {
+            const [alpha, blue, green, red] = l.slice(4 * i, 4 * i + 4), at = row * width + x0 + i;
+            const top = bt601(red, green, blue), under = [0, 8, 16].map((sft) => (out[at] >>> sft) & 255);
+            out[at] = [0, 1, 2].reduce((word, k) => word | Math.round((top[k] * alpha + under[k] * (255 - alpha)) / 255) << (8 * k), 0);
+          }
+        });
+        drawn.push(plane);
+        continue;
+      }
       if (osd) {
         if (osdcp2 === null || (osdcp2 & ~0x111)) throw new Skip('OSDCP2');
         const bank = 256 * (2 * n + ((osdcp2 >>> (4 * n)) & 1));
@@ -135,10 +196,10 @@ export function reference(c, m, pal, palWritten, fetch, order = PLANES, trace = 
         if (!cols.length) throw new IndexError('list index out of range');      // cols[-1] of an empty list (w == 0)
         if (cols[w - 1] + 1 + sbytes > burst) throw new Skip('DMABN');
         const rows = new Map();
-        for (let j = 0; j < h; j++) {
+        for (const [j, at] of scan) {
           const sy = Math.floor(j * sv / unit);
           if (!rows.has(sy)) rows.set(sy, fetch(base + sy * stride, cols[w - 1] + 1));
-          const src = rows.get(sy), line = (y0 + j) * width + x0;
+          const src = rows.get(sy), line = at * width + x0;
           for (let i = 0; i < w; i++) {
             const index = src[cols[i]];
             if (trace && trace[0] === plane && trace[1] === index) traced.add(line + i);
@@ -174,9 +235,9 @@ export function reference(c, m, pal, palWritten, fetch, order = PLANES, trace = 
           }
           return cache.get(r);
         };
-        for (let j = 0; j < h; j++) {
+        for (const [j, at] of scan) {
           const r = Math.floor(j * sv / unit), g = (j * sv) % unit;
-          const top = hrow(r), line = (y0 + j) * width + x0;
+          const top = hrow(r), line = at * width + x0;
           if (!g) { top.forEach(([y, cb, cr], i) => { out[line + i] = y | cb << 8 | cr << 16; }); continue; }
           const bot = hrow(r + 1), k = unit - g, half = Math.floor(unit / 2);
           top.forEach((a, i) => {

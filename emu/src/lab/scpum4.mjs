@@ -3,11 +3,12 @@
 // machine of steps 3-5 (src/core/m4/periph/stm32l4.mjs), behind S-SCPUDEV's seam (src/lab/scpudev.mjs; connect, pin,
 // exchange, step), so that src/lab/scpulink.mjs and the MN side (PER_SCPU, S-SIO2, the pins, the window's port 3) run
 // unchanged. Opt-in (src/lab/menu.mjs scpu_native: env.scpu 'native', node's OM_EMU_SCPU=native) on a body whose image
-// the machine is known to boot (E143, and E146 with the same image); elsewhere and by default S-SCPUDEV.
+// the machine is known to boot (E143, E146 with the same image, E147 with its own); elsewhere and by default S-SCPUDEV.
 //
 // The wiring (the image's pins, scpu_lle.pins, D: scpu spec 3.1; the MN's ends are its board's, src/fw/board.mjs
-// scpu_link and scpu.events / scpu.message, so no body has code of its own here):
+// scpu_link and scpu.events, so no body has code of its own here):
 //   request  MN pin 103 -> the level the board drives on PB12, the EXTI input whose edges start and end a transaction
+//   wake     MN pin 100 -> PA0, whose rising edge wakes the sub-CPU from hibernation (docs/hle-gaps/4.7.md 4.7.62)
 //   reset    MN pin 107 -> the NRST pin (Stm32l4 nrst): high holds the sub-CPU in reset (A-SCPUM4-3)
 //   ready    PC3 -> MN pin 102; message  PC2 -> the MN's message line (the window's port 3); a line the sub-CPU does
 //            not drive (its pin not an output, the reset held) reads as S-SCPUDEV's lines while its reset is held
@@ -17,8 +18,9 @@
 //            fill (clockBytes)
 // The rest of the board is S-SCPUBOARD: the step 5 machine's (src/core/m4/periph/board.mjs: nothing attached, no I2C
 // device acknowledging, no battery pack answering, every ADC channel 0, the hardware-phase straps on their pull-ups)
-// with the port scan's inputs PC13 and PC5 held low, S-SCPUDEV's levels (scpudev.mjs SCAN_IDLE): PC13 low gives the
-// port scan's result bit 0 that keeps UI_IN's switch 0x0400 at the lab's idle image (H-UIINSCAN checks it), and it
+// with the port scan's inputs PC13 and PC5 held low, S-SCPUDEV's levels (scpudev.mjs SCAN_IDLE; PC13 high for a
+// session started with no USB cable, src/lab/play.mjs USB_IDLE 'out', E143's default, passed as board.drive): PC13
+// low gives the port scan's result bit 0 that keeps UI_IN's switch 0x0400 at the lab's idle image (H-UIINSCAN checks it), and it
 // selects bkground at a power-off (scpu spec 3.4) where the machine's default, PC13 on its pull-up, leads the sub-CPU
 // into standby 3 s after reset (X, step 5); PC5's level is ? (I for both: the camera's levels are not known).
 //
@@ -47,7 +49,7 @@ import { Stm32l4 } from '../core/m4/periph/stm32l4.mjs';
 import { PORT_NAMES } from '../core/m4/periph/gpio.mjs';
 import { SRAM, SRAM_SIZE } from '../core/m4/boot.mjs';
 import { ScpuError, SCAN_PORTS, SCAN_IDLE, CONTEXT_BYTES, RX_BYTES, CHUNK } from './scpudev.mjs';
-import { bytesHex } from '../util/bytes.mjs';
+import { bytesHex, cat } from '../util/bytes.mjs';
 
 // A-SCPUM4-1: the answer windows, in seconds of the sub-CPU's own time: after an input of the MN's, and after its
 // power-on or the release of its reset
@@ -55,12 +57,11 @@ export const LEAD_S = 0.05, BOOT_S = 0.5;
 // the link's clock when the MN's transfer gives none (E143's PER_SIO channel 2, clock word 6,000,000, X)
 export const LINK_HZ = 6e6;
 // A-SCPUM4-2: the level the MN reads on a line the sub-CPU does not drive (S-SCPUDEV's while its reset is held)
-export const UNDRIVEN = { ready: 0, message: 1 };
-export const LINES = ['ready', 'message'];
+const UNDRIVEN = { ready: 0, message: 1 };
+const LINES = ['ready', 'message'];
 // how many instructions a run goes between looks at the link lines (a change stops it within that many)
 const LOOK_EVERY = 64;
 const hx = (v) => '0x' + (v >>> 0).toString(16).padStart(2, '0');
-const concat = (parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; } return out; };
 
 // A-SCPUM4-1's clock: lab time (ns) against the sub-CPU's (seconds), from the pair at which the link was made, and the
 // end of the answer windows opened so far
@@ -78,7 +79,7 @@ export class LeadClock {
 // The frame log from the wire, in S-SCPUDEV's form ({cmd, data, reply} in hex, a long write's with long: true). A
 // transaction is the MN's request line low, from its fall to its rise, with the transfers the MN clocks in it. The
 // first transfer is the command frame [length, command, data], of which the MN clocks 10 bytes (D: its descriptor's
-// counts, hle-gaps 4.7.1): the data are the frame's bytes 2 .. length, those past the tenth written as zeros (as
+// counts, hle-gaps/4.7.md 4.7.1): the data are the frame's bytes 2 .. length, those past the tenth written as zeros (as
 // S-SCPUDEV's log has them: the sub-CPU's 20-byte context reads 0 there, I). A long write's header [7, 0x0f, u32 size,
 // command] is followed by its chunks, whose bytes are the data. A read's reply is what the sub-CPU shifted out in the
 // transfers after the command frame, up to the length its first byte gives (the whole frame, or a long read's 255-byte
@@ -101,11 +102,11 @@ export class WireFrames {
     if (!t.length) return null;
     const [first] = t[0], len = first[0], cmd = first[1];
     let f;
-    if (cmd === CHUNK) f = { cmd: hx(first[6]), data: bytesHex(concat(t.slice(1).map(([tx]) => tx))), reply: null, long: true };
+    if (cmd === CHUNK) f = { cmd: hx(first[6]), data: bytesHex(cat(...t.slice(1).map(([tx]) => tx))), reply: null, long: true };
     else {
       const ctx = new Uint8Array(CONTEXT_BYTES);
       ctx.set(first.subarray(0, Math.min(first.length, RX_BYTES)));
-      const back = concat(t.slice(1).map(([, rx]) => rx));
+      const back = cat(...t.slice(1).map(([, rx]) => rx));
       f = { cmd: hx(cmd), data: bytesHex(ctx.slice(2, Math.max(2, Math.min(len, CONTEXT_BYTES)))), reply: back.length ? bytesHex(back.subarray(0, back[0])) : null };
     }
     this.frames.push(f);
@@ -143,14 +144,14 @@ export class ScpuM4 {
     this.m = new Stm32l4(image, { ...board, drive: { ...SCAN_IDLE, ...(board.drive ?? {}) } });
     this.spi = this.m.spi2;
     this.lineAt = new Map(LINES.map((line) => [pinOf(this.pins[line]).join(':'), line]));
-    pinOf(this.pins.request);
+    pinOf(this.pins.request); pinOf(this.pins.wake);
     // the lines' levels on the sub-CPU's side, as of its own time, and as the MN was last told; the changes not yet
     // told, in order: [line, level]
     this.level = Object.fromEntries(LINES.map((line) => [line, this.lineLevel(this.m.gpio.driven(this.pins[line]), line)]));
     this.out = { ...this.level };
     this.actions = [];
     this.m.gpio.onOutput((port, pin, v) => this.output(port, pin, v));
-    this.input = { request: 1, reset: 0 };   // the MN's lines as the sub-CPU last saw them
+    this.input = { request: 1, reset: 0, wake: 0 };   // the MN's lines as the sub-CPU last saw them
     this.lines = null;
     this.clock = null;
     this.wire = new WireFrames();
@@ -169,24 +170,26 @@ export class ScpuM4 {
     this.actions.push([line, v]);
   }
   // ---- S-SCPUDEV's seam
-  // lines: {ready(level), message(level)}; inputs: the MN's lines' levels now {request, reset}. The sub-CPU is powered on
+  // lines: {ready(level), message(level)}; inputs: the MN's lines' levels now {request, reset, wake}. The sub-CPU is powered on
   // here, at this lab time (A-SCPUM4-3), and has not run yet
   connect(lines, inputs) {
     this.lines = lines;
     this.clock = new LeadClock(this.now(), this.m.seconds());
-    this.input = { request: inputs.request ? 1 : 0, reset: inputs.reset ? 1 : 0 };
+    this.input = { request: inputs.request ? 1 : 0, reset: inputs.reset ? 1 : 0, wake: inputs.wake ? 1 : 0 };
     this.m.gpio.drive(this.pins.request, this.input.request);
+    this.m.gpio.drive(this.pins.wake, this.input.wake);
     this.m.nrst(this.input.reset === 1);
     if (!this.input.request) this.wire.request(0);
     this.clock.open(this.m.seconds(), this.boot);
   }
   pin(name, level) {
-    if (name !== 'request' && name !== 'reset') this.fail(`no input ${name}`);
+    if (!Object.hasOwn(this.input, name)) this.fail(`no input ${name}`);
     const v = level ? 1 : 0;
     if (v === this.input[name]) return;
     this.catchUp();
     this.input[name] = v;
     if (name === 'reset') this.m.nrst(v === 1);
+    else if (name === 'wake') this.m.gpio.drive(this.pins.wake, v);
     else { this.m.gpio.drive(this.pins.request, v); this.wire.request(v); }
     this.clock.open(this.m.seconds(), name === 'reset' && !v ? this.boot : this.lead);
   }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The display checks: the om1-vsc model, the lab stub and the display harness checked on the JS lab
 // (src/lab/display.mjs over the VSC port) against the register formulas and the independent reference compositor of
-// refs/display.mjs, group by group, each with its report lines. Every assert is a predicate of checks/lib/pred.mjs
+// refs/display.mjs, group by group, each with its report lines. Every assert is a comparison of checks/lib/eq.mjs
 // (check()); an assert that fails raises AssertionError (uncaught: its stack, exit 1). The inputs besides the
 // firmware are the fixtures under checks/fixtures/: om1-vsc-tables.c, the class tables of the C VSC model the JS device
 // mirrors (group 12a parses them; test_dev vsc-classes pins the JS device to the same parse), om1-vsc-regs.h (group 13,
@@ -16,7 +16,7 @@ import path from 'node:path';
 import { REPO, FIXTURES, labEnv, loadImage, runMain, SystemExit } from './lib/env.mjs';
 import { parseArgs } from './lib/args.mjs';
 import { newRandom } from './lib/rngtape.mjs';
-import { pred, fault } from './lib/pred.mjs';
+import { eq, fault } from './lib/eq.mjs';
 import * as RES from './lib/resources_scan.mjs';
 import { write_outputs, read_png } from './lib/png.mjs';
 import { render as renderVscRegs } from './gen_vsc_regs.mjs';
@@ -32,10 +32,11 @@ import { pack, unpack } from '../src/util/bytes.mjs';
 import { hex } from '../src/util/hex.mjs';
 import * as REF from '../refs/display.mjs';
 import { insnLength } from '../src/core/cpu.mjs';
+import { mainUrl } from '../host/ismain.mjs';
 
 export const { Skip, reference, osd_cols, bt601, REG_MODEL, REG_STORED, FEATURES, PANEL } = REF;
 const { CMD_ADVANCE, CMD_CLEAR, CMD_COMPOSE, CMD_RUN_TO_FRAME, DEBUG, DEVICE, DOORBELL, EVF_TIMER_HANDLE, HW_TIMER_SLOTS,
-  HW_TIMER_TABLE, TICK_CALLBACK, TIMER_DELETE, TIMER_SLOTS, IMG_BASE, IMG_FIT, IMG_FORMAT, IMG_STRIDE, OUTPUT, PLANES, STUB,
+  HW_TIMER_TABLE, TICK_CALLBACK, TIMER_DELETE, TIMER_SLOTS, IMG_BASE, IMG_FORMAT, IMG_STRIDE, PLANES, STUB,
   VSC, VSC_CHANNEL, ASPECTS, DisplayLab, demo_gui, format_vsc_error, test_card, ycc_to_rgb } = D;
 export { test_card, ASPECTS };
 
@@ -52,13 +53,17 @@ export const ERRLOG = { tft: new Map([[0x1C005002, 20], [0x37005208, 1]]), evf: 
 const h8 = (v) => '0x' + (v >>> 0).toString(16).padStart(8, '0');
 const hx = (v) => (regValue(v) >>> 0).toString(16);           // f'{v:x}'
 const h = (s) => new Uint8Array(Buffer.from(s.replaceAll(' ', ''), 'hex'));
-let ENV = null;
+let ENV = null, ENV_LAB = null;
 const env = () => (ENV ??= labEnv());
 const newLab = (opts = {}) => new DisplayLab(env(), opts);
+// lab time (the machine's time option null): register_level's reference counts the VSC's lab time from the check's own
+// doorbells (a frame starts at the store's lab instant and the lab time is still that instant after it); under machine
+// time, createMachine's default since 2026-12-03, the probe programs' instructions after the store move it (A-INSNTIME)
+const labTimeLab = (opts = {}) => new DisplayLab(ENV_LAB ??= labEnv({ machine: { time: null } }), opts);
 const withLab = (lab, fn) => { try { return fn(lab); } finally { lab.close(); } };
-// An assert through the predicate seam: AssertionError with `what` (a value or a thunk) as its text
+// An assert through the result seam: AssertionError with `what` (a value or a thunk) as its text
 function check(cond, what = null) {
-  if (!pred(!!cond, 2)) { const w = typeof what === 'function' ? what() : what; throw new AssertionError(w === null ? '' : asText(w)); }
+  if (!eq(!!cond, true, 2)) { const w = typeof what === 'function' ? what() : what; throw new AssertionError(w === null ? '' : asText(w)); }
 }
 const range = (a, b) => Array.from({ length: b - a }, (_, i) => a + i);
 const sortNum = (xs) => [...xs].sort((a, b) => a - b);
@@ -80,8 +85,8 @@ function class_partition(lab) {
   for (const n of names) here.set(n, REG_MODEL.has(n) ? ['MODEL', null] : REG_STORED.has(n) ? ['STORED', null] : FEATURES.has(n) ? ['FEATURES', FEATURES.get(n)] : ['UNWRITTEN', null]);
   const model = model_classes(lab.vsc.names);
   const bad = new Map();
-  for (const n of names) if (!pred(JSON.stringify(here.get(n)) === JSON.stringify(model.get(n)))) bad.set(n, [here.get(n), model.get(n)]);
-  check(!bad.size, () => `om1-vsc.c classes differ from check_display (here, model): ${show(bad)}`);
+  for (const n of names) if (!eq(JSON.stringify(here.get(n)), JSON.stringify(model.get(n)))) bad.set(n, [here.get(n), model.get(n)]);
+  check(!bad.size, () => `om1-vsc-tables.c classes differ from check_display (here, model): ${show(bad)}`);
   const counts = new Map();
   for (const [c] of here.values()) counts.set(c, (counts.get(c) ?? 0) + 1);
   return counts;
@@ -128,7 +133,7 @@ function _compare(lab, device, comp, label, nonvacuous, assume, fetch) {
   const modelDrawn = PLANES.filter((p, i) => (hd.drawn >>> i) & 1);
   check(deepEqual(sortStr(modelDrawn), sortStr(drawn)), () => [label, modelDrawn, drawn, skipped]);
   const words = comp.words;
-  if (!pred(wordsEq(words, ref))) {
+  if (!eq(wordsEq(words, ref), true)) {
     const first = ref.findIndex((v, i) => words[i] !== v);
     throw new AssertionError(`${label}: model and reference differ at x=${first % width} y=${Math.floor(first / width)}: model 0x${(words[first] >>> 0).toString(16).padStart(6, '0')} reference 0x${ref[first].toString(16).padStart(6, '0')}`);
   }
@@ -193,7 +198,7 @@ function check_registers(lab, device, attached) {
   const sources = { OSD1: lab.surfaces[2].base, OSD2: lab.surfaces[4].base, OSD3: lab.surfaces[0].base };
   const want = REF.registers_want(device, c, sources, attached, IMG_BASE);
   const bad = new Map();
-  for (const [k, v] of want) if (!pred(w.get(k) === v)) bad.set(k, [w.get(k) === null ? null : hex(w.get(k)), v === null ? null : hex(v)]);
+  for (const [k, v] of want) if (!eq(w.get(k), v)) bad.set(k, [w.get(k) === null ? null : hex(w.get(k)), v === null ? null : hex(v)]);
   check(!bad.size, () => `${device}: register (written, expected): ${show(bad)}`);
   return want.size;
 }
@@ -250,7 +255,7 @@ const SWITCH_INDEX_OFFSET = REF.SWITCH_INDEX_OFFSET, TIMER_ERRLOG = 0x19001807;
 export function observe(lab, address, fn) {
   lab.hook(address, (hle, r) => { fn(r); lab.sim.run([], true); }, `obs 0x${hx(address).padStart(8, '0')}`);
 }
-const level_table = REF.level_table, switch_planc = REF.switch_planc;
+const switch_planc = REF.switch_planc;
 
 // One fresh session: start, OPEN device, palettes, GUI, update, IMG attach, composite; then optionally the switch.
 // Returns [lab, record].
@@ -345,7 +350,7 @@ function timer_negative_control() {
 function mirror_equals_written(lab, c) {
   const w = lab.vsc.bank(c), m = lab.vsc.bank(c, true);
   const diff = new Map();
-  for (const [k, v] of m) if (!pred(w.get(k) === v)) diff.set(k, [w.get(k), v]);
+  for (const [k, v] of m) if (!eq(w.get(k), v)) diff.set(k, [w.get(k), v]);
   check(!diff.size, () => `mirror differs from the written bank after the update: ${show(diff)}`);
   return m.size;
 }
@@ -394,7 +399,7 @@ function register_level(lab) {
   }
   n += 1;
   lab.install_stub();
-  if (fault('display-stub-preset')) lab.sim.write(STUB + 0x400 + 4, pack('<I', 0x16));   // JS-only fault point (pred.mjs)
+  if (fault('display-stub-preset')) lab.sim.write(STUB + 0x400 + 4, pack('<I', 0x16));   // JS-only fault point (eq.mjs)
   check(cpu(lab, LOAD, 0x9A900474).d0 === 0x15);
   cpu(lab, STORE, 0x9A900010, 0x1234);
   check(cpu(lab, LOAD, 0x9A900010).d0 === 0x1234 && cpu(lab, LOAD, 0x9A900020).d0 === 0);
@@ -653,7 +658,8 @@ function out_of_domain(lab) {
 }
 
 // Fresh TFT session, IMG attached, clean composite; REG_STORED stores, CTRL2 = 6, the CMM enable, every other
-// never-written register in chunks of 32.
+// never-written register in chunks of 32. IMG2AREA3 is the one of them a firmware path outside this check does write,
+// with 0 (0x501e2484, src/dev/vsccompose.mjs IMG2AREA3): 0 leaves the composite as it is, 1 is flagged as the others' 0.
 function register_classes(lab) {
   lab.start(); lab.set_gui_buffers(); lab.open('tft'); lab.palettes(); demo_gui(lab); lab.update();
   lab.load_img(test_card());
@@ -677,6 +683,9 @@ function register_classes(lab) {
   check(deepEqual(comp.errors.map((x) => [x.name, x.offset, x.value]), [['FEATURE_UNOBSERVED', 0x004, 6]]));
   lab.step('guest store CTRL2 = 0x1c0 (restore)', () => lab.cpu_store(base + off.get('CTRL2'), 0x1C0));
   clean();
+  const area3 = off.get('IMG2AREA3');
+  lab.step('guest store IMG2AREA3 = 0', () => lab.cpu_store(base + area3, 0));
+  check(wordsEq(clean().words, before.words), 'IMG2AREA3 = 0 changed the composite');
   const arg = lab.alloc(new Uint8Array([1, 0]), 4);
   lab.step('CMM enable 0x501e0e1f(2, &{1, 0})', () => lab.call(0x501E0E1F, { d0: 2, a0: arg }));
   check(lab.vsc.bank(2).get('CMMSET1') === 0x80000010, () => hex(lab.vsc.bank(2).get('CMMSET1') ?? 0));
@@ -685,7 +694,7 @@ function register_classes(lab) {
   const chunks = [[]];
   for (let i = 0; i < rest.length; i += 32) chunks.push(rest.slice(i, i + 32));
   for (const chunk of chunks) {
-    if (chunk.length) lab.step(`guest stores of 0 into 0x${hx(chunk[0]).padStart(3, '0')}..0x${hx(chunk.at(-1)).padStart(3, '0')}`, () => chunk.forEach((o) => lab.cpu_store(base + o, 0)));
+    if (chunk.length) lab.step(`guest stores of 0 (IMG2AREA3: 1) into 0x${hx(chunk[0]).padStart(3, '0')}..0x${hx(chunk.at(-1)).padStart(3, '0')}`, () => chunk.forEach((o) => lab.cpu_store(base + o, o === area3 ? 1 : 0)));
     for (const o of chunk) written.add(o);
     comp = lab.compose('tft');
     const want = sortNum(written), got = comp.errors.map((x) => x.offset);
@@ -1010,7 +1019,7 @@ export function check_notes(device, record) {
   const bad = new Map();
   for (const k of keys) {
     const g = got.get(k) ?? new Set(), w = want.get(k) ?? new Set();
-    if (!pred(g.size === w.size && [...g].every((x) => w.has(x)))) bad.set(k, [sortStr([...g].filter((x) => !w.has(x))), sortStr([...w].filter((x) => !g.has(x)))]);
+    if (!eq(g, w)) bad.set(k, [sortStr([...g].filter((x) => !w.has(x))), sortStr([...w].filter((x) => !g.has(x)))]);
   }
   check(!bad.size, () => `${device}: notes differ from check_display_notes.txt (new, missing): ${show(bad)}`);
 }
@@ -1018,7 +1027,7 @@ export function check_notes(device, record) {
 export function check_display(seed = 1) {
   const start = performance.now();
   fs.mkdirSync(OUT, { recursive: true });
-  withLab(newLab(), (lab) => {
+  withLab(labTimeLab(), (lab) => {
     console.log(`1 environment: ${environment(lab)} checks passed (debug/stub windows, register table == image tables 0x331da0/0x332d60, IMG region outside every MM bank based in the uncached DRAM view, live-view banks outside both DRAM views)`);
     console.log(`2 register level (channel 0, guest stores/loads): ${register_level(lab)} checks passed`);
     const counts = class_partition(lab);
@@ -1151,4 +1160,4 @@ export function main(argv) {
   return 0;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) runMain('check_display.mjs', main);
+if (import.meta.url === mainUrl()) runMain('check_display.mjs', main);

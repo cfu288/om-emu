@@ -3,6 +3,7 @@
 // census (emu/src/core/m4/census.mjs) reaches must have objdump's length and a matching mnemonic. Runs inside the
 // om-emu VM only (objdump with the arm target; the firmware stays there as data, objdump's listing goes to a scratch
 // file and is never printed): it prints the counts and the (ours, objdump's) mnemonic pairs that differ, by encoding.
+// Exits 1 when an instruction is missing from objdump's listing or differs in length or mnemonic, or the census is empty.
 //   orb -m om-emu node tools/m4-oracle/objcheck.mjs IMAGE [--base 0x08000000] [--scratch DIR]
 import fs from 'node:fs';
 import os from 'node:os';
@@ -36,18 +37,41 @@ for (let i = 0; i < addrs.length;) {
 }
 const bin = path.join(scratch, 'img.bin');
 fs.writeFileSync(bin, img);
-// objdump keeps its decode in sync within a range, so one call per run (batched into one process per 400 runs)
-for (let k = 0; k < runs.length; k += 400) {
-  let out = '';
-  for (const [a, b] of runs.slice(k, k + 400)) {
-    out += execFileSync('objdump', ['-D', '-b', 'binary', '-marm', '-Mforce-thumb', `--adjust-vma=${base}`,
-      `--start-address=${a}`, `--stop-address=${b}`, bin], { encoding: 'utf8', maxBuffer: 1 << 26 });
-  }
-  fs.appendFileSync(listing, out);
+const objdump = (a, b, stdout = 'pipe') => execFileSync('objdump', ['-D', '-b', 'binary', '-marm', '-Mforce-thumb',
+  `--adjust-vma=${base}`, `--start-address=${a}`, `--stop-address=${b}`, bin], { encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', stdout, 'inherit'] });
+// [address, {len, mn}] for each instruction line of a listing, in its order
+const parse = (out) => {
+  const rows = [];
   for (const line of out.split('\n')) {
     const m = /^\s*([0-9a-f]+):\t([0-9a-f]{4}(?: [0-9a-f]{4})?)\s*\t(\S+)/.exec(line);
-    if (m) theirs.set(parseInt(m[1], 16), { len: m[2].length === 4 ? 2 : 4, mn: m[3] });
+    if (m) rows.push([parseInt(m[1], 16), { len: m[2].length === 4 ? 2 : 4, mn: m[3] }]);
   }
+  return rows;
+};
+// objdump decodes linearly from its start address, so a run decoded on its own (start and stop at the run's ends,
+// which keeps its sync the census's) gives what one listing of all the runs' span gives in that range, where the
+// listing reaches the run's start on an instruction boundary, outside an IT block that began before it (whose
+// condition suffixes a run decoded on its own would not print), and where the run holds no 4 zero bytes in a row
+// (objdump skips zero runs, rounding the skip differently at a stop address). One objdump for the span, then one per
+// run that misses those (appending to the listing every 400 runs); each run's rows applied in run order, as before.
+const fd = fs.openSync(listing, 'w');
+if (runs.length) objdump(runs[0][0], runs.at(-1)[1], fd);
+fs.closeSync(fd);
+const full = parse(fs.readFileSync(listing, 'utf8'));
+const at = new Map(full.map(([a], i) => [a, i]));
+const zeros = (a, b) => { for (let i = a - base, n = 0; i < b - base; i++) if ((n = img[i] ? 0 : n + 1) >= 4) return true; return false; };
+const synced = ([a, b]) => at.has(a) && !zeros(a, b) && full.slice(Math.max(0, at.get(a) - 4), at.get(a)).every(([, t]) => !/^it/.test(t.mn));
+const own = new Map();
+const alone = runs.filter((x) => !synced(x));
+for (let k = 0; k < alone.length; k += 400) {
+  let out = '';
+  for (const [a, b] of alone.slice(k, k + 400)) { const o = objdump(a, b); out += o; own.set(a, parse(o)); }
+  fs.appendFileSync(listing, out);
+}
+for (const [a, b] of runs) {
+  let rows = own.get(a);
+  if (!rows) { rows = []; for (let i = at.get(a); i < full.length && full[i][0] < b; i++) rows.push(full[i]); }
+  for (const [x, t] of rows) theirs.set(x, t);
 }
 
 const COND = /(eq|ne|cs|cc|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)$/;
@@ -85,3 +109,4 @@ for (const a of addrs) {
 console.log(`census instructions ${addrs.length} in ${runs.length} runs; objdump lines matched ${addrs.length - missing}; length mismatches ${lenBad}; objdump undefined ${undef}; mnemonic mismatches ${mnBad}`);
 for (const [k, e] of [...pairs.entries()].sort((a, b) => b[1].n - a[1].n)) console.log(`  ${String(e.n).padStart(5)}  ${k}  (first 0x${e.first.toString(16)})`);
 console.log(`objdump listing (scratch, not for the repo): ${listing}`);
+if (!addrs.length || missing || lenBad || mnBad) process.exitCode = 1;

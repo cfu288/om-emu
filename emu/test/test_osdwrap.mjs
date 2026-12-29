@@ -22,6 +22,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createMachine } from '../src/machine.mjs';
 import { BOARD } from '../src/fw/board.mjs';
+import { notRun } from './testrun.mjs';
 
 const EMU = path.resolve(new URL('..', import.meta.url).pathname);
 const tester = () => {
@@ -117,6 +118,7 @@ export async function osdWrapSession() {
     const recs = s.run(['wait:1500', 's1', 'wait:1200', 'expect:card:OM3MOD/LOOKS.BIN', 'ok', 'ok', 'expect:gui=SS_MENU_LV/ID_ST_DIRECT_PICTUREMODE_ART', 'right', 'right', 'right', 'right', 'down', 'wait:800']);
     ok(recs.every((x) => x.ok), `to the HSL row: ${JSON.stringify(recs.find((x) => !x.ok) ?? null)}`);
     const before = s.player.stand_ins_in_use().includes('A-BMPWRAP');
+    if (!s.player.session) { ok(false, 'the session ended before the pages (a failed step)'); s.close(); return t; }
     const lab = s.player.session.lab, eng = lab.sim.m.devices.engine, w0 = eng.wraps;
     lab.harvest();
     const e0 = lab.exec_history.length;
@@ -163,7 +165,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
   if (all || process.argv.includes('--session')) {
     const s = await osdWrapSession();
-    if (s.skipped) console.log(`OSD runs across a row end, their guides on E147: skipped (${s.skipped})`);
+    if (s.skipped) { console.log('OSD runs across a row end, their guides on E147: NOT RUN'); notRun("v0.29's guides on E147", s.skipped); }
     else console.log(`OSD runs across a row end, their guides on E147: ${s.checks - s.bad.length}/${s.checks}`);
     s.bad.forEach((x) => console.log('  ', x));
     fail += s.bad.length;

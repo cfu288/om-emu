@@ -5,10 +5,12 @@
 //
 // Instructions are compared normalized: the opcode bytes, registers and 8-bit fields are kept, 16- and 32-bit
 // immediates and displacements are masked, since they are what a rebuild moves. A window of K normalized instructions
-// that occurs exactly once in each build is an anchor; from an anchor both builds are walked forward instruction by
-// instruction while they stay equal (across function ends too, since the linker keeps the order), and every walked
-// pair is a code pair. The masked operands of an equal pair give more: a call's or jump's two targets are a code pair
-// that seeds a new walk, and two 32-bit immediates are a data vote (a global, a table, a string, a function pointer).
+// that occurs exactly once in b is an anchor; from an anchor both builds are walked forward instruction by instruction
+// while they stay equal (across function ends too, since the linker keeps the order), and every walked pair is a code
+// pair. The masked operands of an equal pair give more: a call's or jump's two targets are a code pair that seeds a new
+// walk, and two 32-bit immediates are a data vote (a global, a table, a string, a function pointer).
+// Whether a has the window more than once is not asked, here or in the loose anchors and the gap fill: look-alikes of a
+// can share one place of b (port.json collisions), and at most one of them is right unless the rebuild merged them.
 import { insnLength } from '../core/cpu.mjs';
 
 // the disassembly notation of either build: block offset + CODE_BASE (src/fw/model.mjs)
@@ -44,7 +46,7 @@ function looseToken(b, o, L) {
   return Math.imul(h, 0x01000193) >>> 0;
 }
 // the used length of a block (trailing 0xff erased flash cut off)
-function usedLength(b) { let n = b.length; while (n > 0 && b[n - 1] === 0xff) n--; return n; }
+export function usedLength(b) { let n = b.length; while (n > 0 && b[n - 1] === 0xff) n--; return n; }
 
 // Per-offset tokens and lengths of a whole block (every byte offset, since instruction starts are not known).
 function tokenize(b) {
@@ -55,7 +57,7 @@ function tokenize(b) {
 function windowHash(t, o, K, loose = false) {
   const tk = loose ? t.ltok : t.tok;
   let h = 0x9e3779b9;
-  for (let k = 0; k < K; k++) { if (o >= t.n) return null; h = Math.imul(h ^ tk[o], 0x01000193) ^ (h >>> 15); o += t.len[o]; }
+  for (let k = 0; k < K; k++) { if (o >= t.n || o + t.len[o] > t.n) return null; h = Math.imul(h ^ tk[o], 0x01000193) ^ (h >>> 15); o += t.len[o]; }
   return h >>> 0;
 }
 const s16 = (b, o) => (b[o] | b[o + 1] << 8) << 16 >> 16, u32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
@@ -79,8 +81,17 @@ function transferTarget(b, o, base) {
 // Builds the map. a, b: the two main code blocks; baseA, baseB: their run-time bases. seeds: offsets in a to anchor
 // first (the lab's addresses). Returns {code: Int32Array (offset in a -> offset in b, -1 unknown), data: Map(value in a
 // -> Map(value in b -> votes)), calls: Map(offset in a -> Map(offset in b -> paired transfers)), ext: Map(run-time
-// address in a -> Map(run-time address in b -> paired transfers)) for the targets outside the images, stats}.
-export function buildMap(a, b, { baseA, baseB, seeds = [], K = 12, Kmax = 48, log = () => {} } = {}) {
+// address in a -> Map(run-time address in b -> paired transfers)) for the targets outside the images, stats, memo}.
+//
+// The map depends on the whole seed list in its order: a walk stops at an instruction an earlier walk paired, so which
+// seed walks first decides the pairs (and the conflicts), and a gap fill looks between the places the walks before it
+// gave. A map for one seed list therefore says nothing exact about another's. What does not depend on the order are the
+// searches, the minutes of a build: a seed's anchor candidates in b (the first 64 offsets with its window, exact at K
+// and loose at KL; pure in a, b and the seed) and a gap fill's search (pure in a, b, the seed and the two places it
+// searches between). memo ({exact, loose: Map(seed -> offsets), gap: Map('seed,from,to' -> offset or -1)}, from
+// mapMemo() or an earlier build's) answers those it holds, so a build with it pairs, votes and counts exactly as one
+// without; the result's memo holds the answers this build used (bin/port.mjs keeps it for the next seed list).
+export function buildMap(a, b, { baseA, baseB, seeds = [], K = 12, Kmax = 48, memo = mapMemo(), log = () => {} } = {}) {
   if (!Number.isInteger(baseA) || !Number.isInteger(baseB)) throw new Error('buildMap: baseA and baseB (the run-time bases) are required');
   const ta = tokenize(a), tb = tokenize(b);
   log(`tokenized ${ta.n} and ${tb.n} bytes`);
@@ -111,39 +122,62 @@ export function buildMap(a, b, { baseA, baseB, seeds = [], K = 12, Kmax = 48, lo
         }
       }
       else if ((op === 0xfc || op === 0xfd) && L === 6) vote(u32(a, oa + 2), u32(b, ob + 2), ta.tok[oa] === tb.tok[ob] ? 4 : 1);
-      else if (op === 0xdc || op === 0xdd) { /* handled above */ }
       oa += L; ob += L;
     }
   }
   function drain() { while (queue.length) { const [x, y] = queue.pop(); if (code[x] === -1) walk(x, y); } }
 
-  // anchors: windows of K..Kmax instructions from each seed that occur exactly once in b
-  const want = new Map();                                  // window hash (at K) -> seeds
-  for (const s of seeds) { if (s < 0 || s >= ta.n) continue; const h = windowHash(ta, s, K); if (h === null) continue; let l = want.get(h); if (!l) want.set(h, l = []); l.push(s); }
-  const hits = new Map();                                  // seed -> offsets in b with the same K window
-  for (let o = 0; o < tb.n; o++) {
-    const h = windowHash(tb, o, K);
-    const l = h === null ? undefined : want.get(h);
-    if (l) for (const s of l) { let m = hits.get(s); if (!m) hits.set(s, m = []); if (m.length < 64) m.push(o); }
+  const used = mapMemo();
+  let scans = 0, gapSearches = 0, memoHits = 0, filledFromMemo = 0;
+  // A seed's candidates: the first 64 offsets in b whose window of k instructions (exact or loose) is the seed's, from
+  // memo or, for the seeds it lacks, one scan of b. A seed listed n times was looked for n times in one scan, so each
+  // offset counts n times towards the 64 (and a candidate twice over is ambiguous).
+  const times = new Map();
+  for (const s of seeds) times.set(s, (times.get(s) ?? 0) + 1);
+  function hitsOf(ss, k, loose, have, got) {
+    const want = new Map(), found = new Map();
+    for (const s of ss) {
+      if (found.has(s)) continue;
+      if (have.has(s)) { found.set(s, have.get(s)); memoHits++; continue; }
+      const h = windowHash(ta, s, k, loose);
+      found.set(s, []);
+      if (h !== null) { let l = want.get(h); if (!l) want.set(h, l = []); l.push(s); }
+    }
+    if (want.size) {
+      scans++;
+      for (let o = 0; o < tb.n; o++) {
+        const h = windowHash(tb, o, k, loose);
+        const l = h === null ? undefined : want.get(h);
+        if (l) for (const s of l) { const m = found.get(s); if (m.length < 64) m.push(o); }
+      }
+    }
+    const hits = new Map();
+    for (const [s, m] of found) {
+      got.set(s, m);
+      const n = times.get(s);
+      if (!m.length) continue;
+      if (n === 1) { hits.set(s, m); continue; }
+      const r = [];
+      for (const o of m) for (let i = 0; i < n && r.length < 64; i++) r.push(o);
+      hits.set(s, r);
+    }
+    return hits;
   }
+
+  // anchors: windows of K..Kmax instructions from each seed that occur exactly once in b
+  const hits = hitsOf(seeds.filter((s) => s >= 0 && s < ta.n), K, false, memo.exact, used.exact);   // seed -> offsets in b with the same K window
   let anchored = 0, ambiguous = 0;
   for (const s of seeds) {
     let cand = hits.get(s) ?? [];
-    for (let k = K; cand.length > 1 && k <= Kmax; k += 12) { const h = windowHash(ta, s, k); cand = cand.filter((o) => windowHash(tb, o, k) === h); }
+    for (let k = K + 12; cand.length > 1 && k <= Kmax; k += 12) { const h = windowHash(ta, s, k); cand = cand.filter((o) => windowHash(tb, o, k) === h); }
     if (cand.length === 1) { anchored++; if (code[s] === -1) { walk(s, cand[0]); drain(); } }
     else if (cand.length > 1) ambiguous++;
   }
   // loose anchors for the seeds still unplaced: longer windows of loose tokens, unique in b
   let looseAnchored = 0;
   {
-    const KL = 20, wantL = new Map();
-    for (const s of seeds) { if (s < 0 || s >= ta.n || code[s] >= 0) continue; const h = windowHash(ta, s, KL, true); if (h === null) continue; let l = wantL.get(h); if (!l) wantL.set(h, l = []); l.push(s); }
-    const hitsL = new Map();
-    if (wantL.size) for (let o = 0; o < tb.n; o++) {
-      const h = windowHash(tb, o, KL, true);
-      const l = h === null ? undefined : wantL.get(h);
-      if (l) for (const s of l) { let m = hitsL.get(s); if (!m) hitsL.set(s, m = []); if (m.length < 64) m.push(o); }
-    }
+    const KL = 20;
+    const hitsL = hitsOf(seeds.filter((s) => s >= 0 && s < ta.n && code[s] < 0), KL, true, memo.loose, used.loose);
     for (const s of seeds) {
       if (s < 0 || s >= ta.n || code[s] >= 0) continue;
       let cand = hitsL.get(s) ?? [];
@@ -159,22 +193,34 @@ export function buildMap(a, b, { baseA, baseB, seeds = [], K = 12, Kmax = 48, lo
     if (s < 0 || s >= ta.n || code[s] >= 0) continue;
     const lo = near(s, -1), hi = near(s, 1);
     if (lo < 0 || hi < 0 || code[hi] <= code[lo]) continue;
-    const from = code[lo], to = code[hi];
-    let placed = false;
+    const from = code[lo], to = code[hi], key = `${s},${from},${to}`;
+    let at = memo.gap.get(key);
+    if (at === undefined) { at = gapSearch(s, from, to); gapSearches++; } else filledFromMemo++;
+    used.gap.set(key, at);
+    if (at >= 0) { walk(s, at); drain(); if (code[s] === -1) code[s] = at; filled++; }
+  }
+  // the only window of 3..16 instructions (then 6..32 loose ones) from s that occurs between from and to in b
+  function gapSearch(s, from, to) {
     for (const loose of [false, true]) {
-      for (let k = loose ? 6 : 3; k <= (loose ? 32 : 16) && !placed; k++) {
+      for (let k = loose ? 6 : 3; k <= (loose ? 32 : 16); k++) {
         const h = windowHash(ta, s, k, loose); if (h === null) break;
         const cand = [];
         for (let o = from; o <= to && cand.length < 2; o++) if (windowHash(tb, o, k, loose) === h) cand.push(o);
-        if (cand.length === 1) { walk(s, cand[0]); drain(); if (code[s] === -1) code[s] = cand[0]; filled++; placed = true; }
+        if (cand.length === 1) return cand[0];
         if (cand.length === 0) break;
       }
-      if (placed) break;
     }
+    return -1;
   }
   log(`seeds ${seeds.length}: anchored ${anchored}, ambiguous ${ambiguous}, loosely anchored ${looseAnchored}, gap-filled ${filled}; walks ${walks}, instructions paired ${walked}, conflicts ${conflicts}`);
-  return { code, data, calls, ext, stats: { seeds: seeds.length, anchored, ambiguous, looseAnchored, filled, walks, walked, conflicts } };
+  log(`searches: ${scans} scans of b for anchors, ${gapSearches} gap searches done; from the memo: ${memoHits} seeds' anchor candidates, ${filledFromMemo} gap searches`);
+  return { code, data, calls, ext, stats: { seeds: seeds.length, anchored, ambiguous, looseAnchored, filled, walks, walked, conflicts }, memo: used };
 }
+
+// An empty search memo for buildMap, and one to and from its JSON form (bin/port.mjs's cache).
+export const mapMemo = () => ({ exact: new Map(), loose: new Map(), gap: new Map() });
+export const memoToJSON = (m) => ({ exact: [...m.exact], loose: [...m.loose], gap: [...m.gap] });
+export const memoFromJSON = (j) => ({ exact: new Map(j.exact), loose: new Map(j.loose), gap: new Map(j.gap) });
 
 // The data map's best answer for a value: {to, votes, total} or null.
 export function dataBest(data, va) {

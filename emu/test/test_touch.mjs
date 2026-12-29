@@ -8,7 +8,14 @@
 //                 driver arms itself at the display open (the E144 family) the touch init has run before the open
 //                 (H-TPINIT); on a body of SCP_CELL, OK opens the super control panel and a tap in it must reach HFW at
 //                 the pixel, change the frame (the cell tapped selected), held without a tap, and keep the panel's
-//                 state
+//                 state; on a body whose board gives the touch INT's pin (tp_int: E143, E146, E147 by hand, pin 110;
+//                 the E144 and E118 families' bodies with a panel by the rule src/fw/facts.mjs touchIntPin,
+//                 docs/hle-gaps/4.4.md 4.4.7) the tap reaches the touch task through it (A-TPINT): A-TPINT in use and
+//                 S-TPINT not, each sample's INT low taken by the group IRQ's run of the pin's callback (E143's
+//                 0x501e5233, E144's 0x5018b191: counted at the callback, which nothing else calls) and released at
+//                 the report read, the INT high after the tap; S-TPINT stays and no INT is taken where the pin is not
+//                 modelled (E139 and E134: in the sub-CPU link's group, play.mjs tpIntModelled) or the init's
+//                 registration does not take it (TP_INT_ELSEWHERE: E122), the control
 //   evfSession    (firmware) on a body of EVF_BODIES, play sessions started on the EVF, a tap as the code on the EVF
 //                 says (docs/model-survey.md findings 113 to 116): E118, whose application closes the panel off the
 //                 TFT, reads no report and HFW sees nothing; the others, with the AF Targeting Pad off (the store's
@@ -16,8 +23,12 @@
 //                 (EVF_PAD's mask) and HFW sees nothing; with the pad on (its store id set to 1 before the GUI exists,
 //                 S-PERSIST's seed, as the menu would set it) the mask is 0x1f1 and a tap inside the pad's area
 //                 reaches HFW (a press at the pixel and CLICK, on E120 the first one LIFTOFF: PAD_FIRST_END), one left
-//                 of the area (EVF_PAD's x0) nothing; no tap changes the frame or the GUI's state; a later tap inside
-//                 the pad ends as CLICK on every body
+//                 of the area (EVF_PAD's x0) nothing; no tap changes the frame or the GUI's
+//                 state; a later tap inside the pad ends as CLICK on every body
+//   eyeSession    E118, whose driver stops the panel's controller as the eye comes to the finder (docs/model-survey.md
+//                 finding 212): a tap before, one with the eye there, which raises no INT and reads nothing, and one
+//                 after it, which is read again; control: a controller that never stops, whose INT the closed driver
+//                 takes again and again (refused)
 //   node emu/test/test_touch.mjs   (with OM_EMU_MODEL=E144 etc.; exit 1 on a failure)
 import { createHash } from 'node:crypto';
 import zlib from 'node:zlib';
@@ -33,6 +44,11 @@ export const TOUCH_ICON = {
 // Mode cell on the E118 family and Face Priority on E144, docs/model-survey.md findings 75 and 87)
 export const SCP_CELL = { E144: [360, 240], E118: [360, 240], E120: [360, 240], E122: [360, 240] };
 const IDLE_MS = 6000;
+// the bodies whose board gives tp_int where the touch init registers its callback on another pin in the lab: E122,
+// whose GIO pin map reads its four-entry table at the lab's board byte 4 (src/fw/models.mjs E122 dial.board) and so
+// gives pin 23's neighbour 24 (X: the callback 0x6032da50 in slot 24's state after the init, slot 23's free;
+// docs/hle-gaps/4.4.md 4.4.7)
+const TP_INT_ELSEWHERE = new Set(['E122']);
 // the bodies besides E143 whose touch the test covers: every body with a touch panel the lab runs (src/fw/models.mjs
 // touch not false, a touch driver: src/fw/facts.mjs touchDriver)
 export const TOUCH_BODIES = Object.keys(TOUCH_ICON).filter((m) => m !== 'E143');
@@ -81,10 +97,20 @@ export async function touchSession() {
   ok(digest() === before, `${MODEL}: the shooting screen's frame holds for 500 ms without a tap`);
   const [x, y] = TOUCH_ICON[MODEL];
   const g0 = lab.gestures.length, r0 = lab.tp_reads.length;
+  const { BOARD } = await import('../src/fw/board.mjs');
+  const { tpIntModelled } = await import('../src/lab/play.mjs');
+  const int0 = lab.tp_int ? { ...lab.tp_int } : null, used = pl.stand_ins_in_use();
+  if (tpIntModelled() && !TP_INT_ELSEWHERE.has(MODEL)) ok(int0 && used.includes('A-TPINT') && !used.includes('S-TPINT') && int0.pin === BOARD.tp_int.pin && int0.gio.getLevel(int0.pin) === 1, `${MODEL}: the touch INT on pin ${BOARD.tp_int.pin} (A-TPINT in use, S-TPINT not; INT ${int0 ? int0.gio.getLevel(int0.pin) : 'not modelled'})`);
+  else ok(!int0 && used.includes('S-TPINT') && !used.includes('A-TPINT'), `${MODEL}: control: no touch INT taken, S-TPINT in use`);
   for (const action of ['down', 'up']) s.touch(action, x, y);
   s.idle_slice(lab.lab_time() + 500e6);
   while (s.pending_touch()) s.touch_gui_step();
   const reads = lab.tp_reads.slice(r0), gestures = lab.gestures.slice(g0).map((g) => [g.name, g.x, g.y]);
+  if (int0) {
+    const d = (k) => lab.tp_int[k] - int0[k];
+    ok(d('raised') === 2 && d('taken') === 2 && d('released') === 2 && lab.tp_int.gio.getLevel(lab.tp_int.pin) === 1 && !lab.tp_int.unread,
+      `${MODEL}: the tap's two samples each through the INT: raised ${d('raised')}, taken by the callback ${d('taken')}, released at the read ${d('released')}, INT ${lab.tp_int.gio.getLevel(lab.tp_int.pin)} after`);
+  }
   ok(reads.length >= 2 && reads.some(([, , , data]) => /[1-9a-f]/.test(data)), `${MODEL}: the driver read the controller's report (${JSON.stringify(reads)})`);
   ok(gestures.some(([n, gx, gy]) => n === 'PRESS' && gx === x && gy === y), `${MODEL}: HFW saw the press at ${x},${y} (${JSON.stringify(gestures)})`);
   ok(gestures.some(([n, gx, gy]) => (n === 'CLICK' || n === 'LIFTOFF') && gx === x && gy === y), `${MODEL}: HFW saw the tap's end at ${x},${y} (${JSON.stringify(gestures)})`);
@@ -128,11 +154,21 @@ async function evfOnce(pad, ok) {
   try {
     ok(s.touch_on && s.device === 'evf', `${what}: a session on the EVF with touch on`);
     if (pad) ok(lab.store_log.persist.some((p) => p.id === sid && p.why === 'seed' && p.before === 0 && p.after === 1), `${what}: the pad's store id ${sid} set from 0 to 1 (${JSON.stringify(lab.store_log.persist)})`);
-    s.idle_slice(lab.lab_time() + IDLE_MS * 1e6);
-    const digest = () => { const [, , words] = s.frame('boundary'); return createHash('sha256').update(words_to_rgb(words)).digest('hex'); };
-    const before = digest(), state0 = lab.state();
-    s.idle_slice(lab.lab_time() + 500e6);
-    ok(digest() === before, `${what}: the frame holds for 500 ms without a tap`);
+    s.idle_slice(lab.lab_time() + (IDLE_MS + (MODEL === 'E137' ? 200 : 0)) * 1e6);   // (E137's finder takes its last look 25 ms after the others', X)
+    // the frame before the taps: its pixels sampled every 100 ms for a second without input, of which none may change
+    // (E120 blinked its ISO-A LOW item until the plan's fields were read at its own offsets, X; docs/hle-gaps/4.4.md
+    // 4.4.11); a later frame is the same where they held
+    const words = () => s.frame('boundary');
+    const [fw, , f0] = words(), held = new Uint8Array(f0.length).fill(1), state0 = lab.state();
+    for (let k = 0; k < 10; k++) {
+      s.idle_slice(lab.lab_time() + 100e6);
+      const [, , f] = words();
+      for (let i = 0; i < f.length; i++) if (f[i] !== f0[i]) held[i] = 0;
+    }
+    let box = null;
+    for (let i = 0; i < held.length; i++) if (!held[i]) { const px = i % fw, py = (i - px) / fw; box = box ? [Math.min(box[0], px), Math.min(box[1], py), Math.max(box[2], px), Math.max(box[3], py)] : [px, py, px, py]; }
+    ok(box === null, `${what}: without a tap the frame holds (${JSON.stringify(box)})`);
+    const same = () => { const [, , f] = words(); return f.length === f0.length && f.every((v, i) => !held[i] || v === f0[i]); };
     const mask = lab.sim.u32(TP_MASK_WORD);
     if (sid !== null) ok(mask === (pad ? PAD_ON_MASK : offMask), `${what}: the GUI's gesture mask on the EVF is 0x${mask.toString(16)}, want 0x${(pad ? PAD_ON_MASK : offMask).toString(16)}`);
     const tap = ([x, y]) => {
@@ -162,7 +198,7 @@ async function evfOnce(pad, ok) {
         }
       }
     }
-    ok(lab.state() === state0 && digest() === before, `${what}: the GUI's state and the frame are unchanged (0x${state0.toString(16)} -> 0x${lab.state().toString(16)})`);
+    ok(lab.state() === state0 && same(), `${what}: the GUI's state and the frame are unchanged (0x${state0.toString(16)} -> 0x${lab.state().toString(16)})`);
     if (pad) {
       // a later tap inside the pad, more than the driver's 800 ms double-tap window after the first, ends as CLICK on
       // every body (E120's first one too, PAD_FIRST_END)
@@ -184,10 +220,36 @@ export async function evfSession() {
   return { checks, bad };
 }
 
+export async function eyeSession() {
+  const bad = [];
+  let checks = 0;
+  const ok = (cond, what) => { checks++; if (!cond) bad.push(what); };
+  process.env.OM_EMU_CARD = 'off';
+  const { openSession } = await import('../host/session.mjs');
+  const s = await openSession({ nvram: 'off', settle: 400, goOn: true });
+  try {
+    const { session } = s.player, { lab } = session, [x, y] = PAD_IN;
+    const tap = () => { const [n, r] = [lab.tp_int.raised, lab.tp_reads.length], step = s.step(`touch:${x},${y}`); return [step.ok, lab.tp_int.raised - n, lab.tp_reads.length - r, step.error ?? '']; };
+    const eye = (on) => { const r = s.step(`switch:eye=${on}`); ok(r.ok && lab.device === (on ? 'evf' : 'tft'), `the eye ${on}: ${r.error ?? lab.device}`); s.step('wait:500'); };
+    const is = (got, want, what) => ok(JSON.stringify(got.slice(0, 3)) === JSON.stringify(want), `${what}: passes, INTs, reads ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+    is(tap(), [true, 2, 2], 'a tap on the monitor');
+    eye(1);
+    is(tap(), [true, 0, 0], 'a tap with the eye at the finder');
+    eye(0);
+    is(tap(), [true, 2, 2], 'a tap on the monitor again');
+    eye(1);
+    session.opts.mutant = 'tp-never-stops';
+    const c = tap();
+    ok(!c[0] && /A-TPINT/.test(c[3]), `control: a controller that never stops: ${JSON.stringify(c)}`);
+  } finally { try { s.close(); } catch { /* the control stopped it */ } }
+  return { checks, bad };
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const { MODEL } = await import('../src/fw/model.mjs');
   const r = await touchSession();
   if (EVF_BODIES.includes(MODEL)) { const e = await evfSession(); r.checks += e.checks; r.bad.push(...e.bad); }
+  if (MODEL === 'E118') { const e = await eyeSession(); r.checks += e.checks; r.bad.push(...e.bad); }
   console.log(`touch in play: ${r.checks - r.bad.length}/${r.checks}`);
   r.bad.forEach((x) => console.log('  ', x));
   process.exit(r.bad.length ? 1 : 0);

@@ -13,7 +13,9 @@
 // than zeros, so a 128 GiB card costs nothing until it is written. A command the card does not take (UHS-II's,
 // one the specification has but this card does not implement) gets no response, which is what a card does with a
 // command it does not know. A card out of the slot (present false) answers nothing at all, as an empty slot does; its
-// sectors stay as they were, so the same card goes back in with its files.
+// sectors stay as they were, so the same card goes back in with its files. The lock switch on a card's side (locked) is
+// no part of what the card answers: the card does not know it, and only the slot's contact reads it (src/lab/storage.mjs
+// protect_pins).
 //
 // Commands reach exec() as the firmware's SD command layer builds them (src/lab/storage.mjs has the evidence): the
 // index in bits 0..5, bit 6 for an application command (the CMD55 before it is the host's), the response type in
@@ -62,16 +64,66 @@ export function r2Words(reg) {
   return w.map((x) => x >>> 0);
 }
 
+// The card's sectors, a Map of sector -> its 512 bytes to its users, held in pages of 64 KiB: a sector as an array of its
+// own takes some 700 bytes, and a card with a few movies on it has a million. get() gives a copy, view() the bytes in
+// place, for a reader that is done with them before the next write. snapshot(): the store as it is now, sharing its
+// pages, of which a later write to either copies the one it changes; so a card is saved (src/lab/cardkeep.mjs) while
+// the camera goes on, without a second copy of it all
+const PAGE = 128;                         // sectors in a page
+export class SectorStore {
+  constructor(from = null) { this.pages = new Map(); this.size = 0; if (from) for (const [lba, b] of from) this.set(lba, b); }
+  #own(k) {                               // the page k to write to: this store's alone
+    let p = this.pages.get(k);
+    if (!p) p = { bytes: new Uint8Array(PAGE * SECTOR), has: new Uint8Array(PAGE), n: 0, shared: false };
+    else if (p.shared) p = { bytes: p.bytes.slice(), has: p.has.slice(), n: p.n, shared: false };
+    else return p;
+    this.pages.set(k, p);
+    return p;
+  }
+  has(lba) { return this.pages.get(Math.floor(lba / PAGE))?.has[lba % PAGE] === 1; }
+  view(lba) {
+    const p = this.pages.get(Math.floor(lba / PAGE)), i = lba % PAGE;
+    return p?.has[i] === 1 ? p.bytes.subarray(i * SECTOR, (i + 1) * SECTOR) : undefined;
+  }
+  get(lba) { return this.view(lba)?.slice(); }
+  set(lba, bytes) {
+    if (!Number.isInteger(lba) || lba < 0 || bytes.length > SECTOR) throw new RangeError(`SectorStore: ${bytes.length} bytes at sector ${lba}`);
+    const p = this.#own(Math.floor(lba / PAGE)), i = lba % PAGE;
+    if (p.has[i] === 0) { p.has[i] = 1; p.n++; this.size++; }
+    p.bytes.set(bytes, i * SECTOR);
+    if (bytes.length < SECTOR) p.bytes.fill(0, i * SECTOR + bytes.length, (i + 1) * SECTOR);
+    return this;
+  }
+  delete(lba) {
+    if (!this.has(lba)) return false;
+    const k = Math.floor(lba / PAGE), p = this.#own(k);
+    p.has[lba % PAGE] = 0; this.size--;
+    if (--p.n === 0) this.pages.delete(k);
+    return true;
+  }
+  clear() { this.pages.clear(); this.size = 0; }
+  *keys() { for (const [k, p] of this.pages) for (let i = 0; i < PAGE; i++) if (p.has[i] === 1) yield k * PAGE + i; }
+  *values() { for (const lba of this.keys()) yield this.get(lba); }
+  *entries() { for (const lba of this.keys()) yield [lba, this.get(lba)]; }
+  [Symbol.iterator]() { return this.entries(); }
+  snapshot() {
+    const s = new SectorStore();
+    for (const [k, p] of this.pages) { p.shared = true; s.pages.set(k, p); }
+    s.size = this.size;
+    return s;
+  }
+}
+
 export class SdCard {
   // sectors: the capacity in 512-byte blocks, a multiple of 1024 above 2 GiB (CSD version 2.0: C_SIZE counts 512 KiB
-  // units): SDHC up to 32 GiB, SDXC above; data: an optional Map sector -> Uint8Array(512) to start from (a saved card)
+  // units): SDHC up to 32 GiB, SDXC above; data: optional sectors to start from, a SectorStore (taken as it is) or a Map sector -> Uint8Array(512)
   constructor({ sectors = 8 * GIB, data = null } = {}) {
     if (!Number.isInteger(sectors) || sectors % 1024 || sectors <= SDHC_MIN || sectors > SDXC_MAX) {
       throw new RangeError(`SdCard: ${sectors} sectors is not an SDHC or SDXC capacity (a multiple of 1024 above 2 GiB, at most ${SDXC_MAX} sectors)`);
     }
     this.sectors = sectors;
     this.kind = sectors > SDHC_MAX ? 'SDXC' : 'SDHC';
-    this.data = data ?? new Map();
+    this.data = data instanceof SectorStore ? data : new SectorStore(data); this.version = 0;      // (version: moves at each change of a sector, whoever makes it)
     this.rca = 0x1234;
     this.state = 'idle';
     this.bus4 = false;
@@ -81,6 +133,7 @@ export class SdCard {
     this.log = [];                         // [index, acmd, arg, status] of every command, the last 200
     this.erase = [0, 0];
     this.present = true;                   // in the slot (src/lab/storage.mjs takes it out and puts it back)
+    this.locked = false;                   // the lock switch on its side, moved while the card is out (play.mjs card_lock)
   }
   // Out of the slot: power is lost, so the card comes back in its idle state
   remove() { this.present = false; this.state = 'idle'; this.selected = false; this.bus4 = false; }
@@ -123,12 +176,12 @@ export class SdCard {
   // ---- the sector store
   readSector(lba) { this.reads += 1; return this.data.get(lba) ?? new Uint8Array(SECTOR); }
   writeSector(lba, bytes) {
-    this.writes += 1; this.dirty = true;
-    if (bytes.every((v) => v === 0)) this.data.delete(lba); else this.data.set(lba, Uint8Array.from(bytes));
+    this.writes += 1; this.dirty = true; this.version += 1;
+    if (bytes.every((v) => v === 0)) this.data.delete(lba); else this.data.set(lba, bytes);
   }
   read(lba, count) {
     const out = new Uint8Array(count * SECTOR);
-    for (let i = 0; i < count; i++) { const s = this.data.get(lba + i); if (s) out.set(s, SECTOR * i); }
+    for (let i = 0; i < count; i++) { const s = this.data.view(lba + i); if (s) out.set(s, SECTOR * i); }
     return out;
   }
   take_dirty() { const d = this.dirty; this.dirty = false; return d; }
@@ -139,12 +192,12 @@ export class SdCard {
   // are the host's (a data command's).
   exec(code, arg, count = 0, blockSize = 0) {
     const index = code & 0x3f, acmd = (code & 0x40) !== 0;
-    const r = this._exec(code, index, acmd, arg >>> 0, count, blockSize);
+    const r = this._exec(code, index, acmd, arg >>> 0, count);
     this.log.push([index, acmd ? 1 : 0, arg >>> 0, r.status]);
     if (this.log.length > 200) this.log.splice(0, this.log.length - 200);
     return r;
   }
-  _exec(code, index, acmd, arg, count, blockSize) {
+  _exec(code, index, acmd, arg, count) {
     const none = { status: NO_RESPONSE };
     if (!this.present || (code & UHS2)) return none;     // an empty slot; UHS-II: this card has no UHS-II interface
     const ok = (w0 = 0, data = null, write = false) => ({ status: 0, resp: [w0 >>> 0, 0, 0, 0], data, write });
@@ -197,6 +250,7 @@ export class SdCard {
       case 38: {                                    // ERASE: the blocks read 0 after it (SCR DATA_STAT_AFTER_ERASE 0)
         const [a, b] = this.erase, last = Math.min(b, this.sectors - 1);
         // by the stored sectors when the range is the larger (a whole SDXC card is 2^28 sectors and more)
+        this.version += 1;
         const span = last - a + 1, gone = span > this.data.size ? [...this.data.keys()].filter((s) => s >= a && s <= last) : null;
         if (gone) for (const s of gone) { this.data.delete(s); this.dirty = true; }
         else for (let s = a; s <= last; s++) if (this.data.delete(s)) this.dirty = true;
@@ -208,26 +262,65 @@ export class SdCard {
 }
 
 // ---- a saved card: 'OMSD', version 1, sectors, count, then count x (u32 sector, 512 bytes), little-endian
+const ROW = 4 + SECTOR, PART = 16384;       // a stored sector's bytes, and how many of them one part has (8 MiB)
+// in parts, in order (a card with 2 GiB on it is more than a host writes or reads in one call: host/cardfile.mjs)
+export function* cardParts(card) {
+  const keys = [...card.data.keys()].sort((a, b) => a - b), head = new Uint8Array(16), hv = new DataView(head.buffer);
+  head.set([0x4f, 0x4d, 0x53, 0x44]);
+  hv.setUint32(4, 1, true); hv.setUint32(8, card.sectors, true); hv.setUint32(12, keys.length, true);
+  yield head;
+  for (let at = 0; at < keys.length; at += PART) {
+    const n = Math.min(PART, keys.length - at), out = new Uint8Array(n * ROW), dv = new DataView(out.buffer);
+    for (let i = 0; i < n; i++) { dv.setUint32(i * ROW, keys[at + i], true); out.set(card.data.view(keys[at + i]), i * ROW + 4); }
+    yield out;
+  }
+}
+// The card as it is now, for a writer that takes its time: {length, parts()}, the same bytes in the same parts
+export function cardFrozen(card) {
+  const still = { sectors: card.sectors, data: card.data.snapshot() };
+  return { length: 16 + still.data.size * ROW, parts: () => cardParts(still) };
+}
+// where the parts of an image of `length` bytes begin and end, as cardParts cuts them: [at, n]
+export function* partSpans(length) {
+  yield [0, Math.min(16, length)];
+  for (let at = 16; at < length; at += PART * ROW) yield [at, Math.min(PART * ROW, length - at)];
+}
+// and in one piece
 export function cardImage(card) {
-  const keys = [...card.data.keys()].sort((a, b) => a - b);
-  const out = new Uint8Array(16 + keys.length * (4 + SECTOR)), dv = new DataView(out.buffer);
-  out.set([0x4f, 0x4d, 0x53, 0x44]);
-  dv.setUint32(4, 1, true); dv.setUint32(8, card.sectors, true); dv.setUint32(12, keys.length, true);
-  keys.forEach((k, i) => { const o = 16 + i * (4 + SECTOR); dv.setUint32(o, k, true); out.set(card.data.get(k), o + 4); });
+  const out = new Uint8Array(16 + card.data.size * ROW);
+  let o = 0;
+  for (const part of cardParts(card)) { out.set(part, o); o += part.length; }
   return out;
 }
-export function cardFromImage(bytes) {
-  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (bytes.length < 16 || String.fromCharCode(...bytes.subarray(0, 4)) !== 'OMSD' || dv.getUint32(4, true) !== 1) throw new Error('cardFromImage: not an OMSD version 1 card image');
-  const sectors = dv.getUint32(8, true), n = dv.getUint32(12, true), data = new Map();
-  if (bytes.length !== 16 + n * (4 + SECTOR)) throw new Error(`cardFromImage: ${bytes.length} bytes for ${n} sectors`);
-  for (let i = 0; i < n; i++) { const o = 16 + i * (4 + SECTOR); data.set(dv.getUint32(o, true), bytes.slice(o + 4, o + 4 + SECTOR)); }
-  return new SdCard({ sectors, data });
+// image: the bytes, or {length, read(at, n): n of its bytes} of an image read in parts
+export function cardFromImage(image) {
+  const { length, read } = image instanceof Uint8Array ? { length: image.length, read: (at, n) => image.subarray(at, at + n) } : image;
+  const c = cardReader(length);
+  for (const [at, n] of partSpans(length)) c.take(read(at, n));
+  return c.card();
+}
+// The same from an image's parts (partSpans) as they come: take() each, in order, then card()
+export function cardReader(length) {
+  let head = null, at = 0;
+  const data = new SectorStore(), view = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const take = (b) => {
+    if (at === 0) {
+      const hv = view(b);
+      if (b.length < 16 || String.fromCharCode(...b.subarray(0, 4)) !== 'OMSD' || hv.getUint32(4, true) !== 1) throw new Error('cardFromImage: not an OMSD version 1 card image');
+      head = { sectors: hv.getUint32(8, true), n: hv.getUint32(12, true) };
+      if (length !== 16 + head.n * ROW) throw new Error(`cardFromImage: ${length} bytes for ${head.n} sectors`);
+    } else {
+      const dv = view(b);
+      for (let o = 0; o < b.length; o += ROW) data.set(dv.getUint32(o, true), b.subarray(o + 4, o + ROW));
+    }
+    at += b.length;
+  };
+  return { take, card() { if (head === null || at !== length) throw new Error(`cardFromImage: ${at} of ${length} bytes`); return new SdCard({ sectors: head.sectors, data }); } };
 }
 
 // A card kept in memory between sessions (src/lab/player.mjs: a player's power cycle keeps the card in the slot):
-// env.card's {open(), save(card)}, the browser player's and node's without OM_EMU_CARD; sectors: its capacity (the
-// default card's when null; node's OM_EMU_CARD_SIZE)
+// env.card's {open(), save(card)}, a host's without a kept card (src/lab/cardkeep.mjs: --card off, card=0); sectors:
+// its capacity (the default card's when null; node's OM_EMU_CARD_SIZE)
 export function memoryCard({ sectors = null } = {}) {
   let card = null;
   return { open: () => (card ??= new SdCard(sectors === null ? {} : { sectors })), save: (c) => { card = c; } };

@@ -38,11 +38,11 @@ export class SystemBlock {
   }
 
   reset() {
-    this.pending.fill(0); this.active.fill(0); this.enabled.fill(0); this.prio.fill(0);
+    this.pending.fill(0); this.active.fill(0); this.enabled.fill(0); this.level.fill(0); this.prio.fill(0);
     this.vtor = 0; this.prigroup = 0; this.scr = 0; this.ccr = 0x200; this.shcsrEna = 0; this.cfsr = 0; this.hfsr = 0;
     this.dfsr = 0; this.mmfar = 0; this.bfar = 0; this.cpacr = 0; this.actlr = 0;
     this.fpccr = 0xc0000000 | 0; this.fpcar = 0; this.fpdscr = 0;
-    this.stCsr = 0; this.stRvr = 0; this.stCvr = 0; this.stCount = 0; this.stFrac = 0;
+    this.stCsr = 0; this.stRvr = 0; this.stCvr = 0; this.stFrac = 0;
     this.mpuCtrl = 0; this.mpuRnr = 0; this.mpuRbar = new Int32Array(8); this.mpuRasr = new Int32Array(8);
     this.dwtCtrl = 0x40000000; this.cyccnt = 0; this.demcr = 0;
     this.resetRequest = false;
@@ -84,13 +84,18 @@ export class SystemBlock {
   }
   activeCount() { let k = 0; for (let n = 1; n < this.n; n++) k += this.active[n]; return k; }
   setPending(n) { this.pending[n] = 1; this.cpu.irqDirty = true; }
-  clearPending(n) { this.pending[n] = 0; if (n >= 16 && this.level[n]) this.pending[n] = 1; this.cpu.irqDirty = true; }
-  // an external interrupt line (irq 0 = exception 16): level-sensitive, held pending while high
+  // a line still high keeps an interrupt pending that is not active; an active one is sampled at its return (deactivate)
+  clearPending(n) { if (n < 16 || !this.level[n] || this.active[n]) this.pending[n] = 0; this.cpu.irqDirty = true; }
+  // an external interrupt line (irq 0 = exception 16), level-sensitive: pending is latched when the line rises and,
+  // with the line still high, at the handler's return (deactivate). A peripheral gives its level again at each register
+  // access: a level that has not changed latches nothing, or a handler that clears one of two flags and then the other
+  // would be entered a second time with the line low (QEMU's armv7m_nvic.c set_irq_level has the same rule)
   irqLine(irq, high) {
     const n = 16 + irq;
     if (n >= this.n) throw new RangeError(`IRQ ${irq} beyond ${this.irqs}`);
+    const was = this.level[n];
     this.level[n] = high ? 1 : 0;
-    if (high) this.setPending(n);
+    if (high && !was) this.setPending(n);
   }
   // a pulse: pending once (STIR, an edge from a peripheral)
   irqPulse(irq) { this.setPending(16 + irq); }
@@ -112,10 +117,25 @@ export class SystemBlock {
     if (!(this.stCsr & 1)) return;
     let counts = cycles;
     if (!(this.stCsr & 4)) { this.stFrac += cycles; counts = Math.floor(this.stFrac / this.refDiv); this.stFrac -= counts * this.refDiv; }
-    for (let i = 0; i < counts; i++) {
-      if (this.stCvr === 0) { this.stCvr = this.stRvr; continue; }
-      this.stCvr--;
-      if (this.stCvr === 0) { this.stCsr |= 0x10000; if (this.stCsr & 2) this.setPending(EXC_SYSTICK); }
+    if (counts <= 0) return;
+    if (this.stCvr === 0) {
+      if (this.stRvr === 0) return;
+      this.stCvr = this.stRvr;
+      counts--;
+    }
+    if (counts <= 0) return;
+    if (counts < this.stCvr) {
+      this.stCvr -= counts;
+    } else {
+      this.stCsr |= 0x10000;
+      if (this.stCsr & 2) this.setPending(EXC_SYSTICK);
+      const rem = counts - this.stCvr;
+      if (this.stRvr === 0) this.stCvr = 0;
+      else {
+        const period = this.stRvr + 1;
+        const pos = rem % period;
+        this.stCvr = pos === 0 ? 0 : period - pos;
+      }
     }
   }
 
@@ -213,9 +233,11 @@ export class SystemBlock {
       return;
     }
     if (size !== 4) {                                                       // a narrow write to a word register
-      const old = this.peek32(w);
       const mask = (size === 2 ? 0xffff : 0xff) << sh;
-      v = (old & ~mask) | ((v << sh) & mask);
+      const w1 = w === 0xe000ed04 || w === 0xe000ed28 || w === 0xe000ed2c || w === 0xe000ed30 ||
+        (w >= 0xe000e100 && w < 0xe000e140) || (w >= 0xe000e180 && w < 0xe000e1c0) ||
+        (w >= 0xe000e200 && w < 0xe000e240) || (w >= 0xe000e280 && w < 0xe000e2c0);
+      v = (w1 ? 0 : this.peek32(w) & ~mask) | ((v << sh) & mask);
     }
     this.write32(w, v | 0);
   }

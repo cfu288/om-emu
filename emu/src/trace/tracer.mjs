@@ -20,11 +20,13 @@
 // u32 length> + data), except from a memset/memcpy hook stop to the next run and writes into the HLE window.
 import { Stats, regsHex } from '../lab/sim.mjs';
 import * as IRQ from '../lab/irq.mjs';
-import { pack, bytesHex } from '../util/bytes.mjs';
+import {
+  DEBUG_BASE as INTC_DEBUG, D as INTC_D, RING_SLOTS as INTC_RING_SLOTS, XCPU_RING_SLOTS as INTC_XCPU_RING_SLOTS,
+} from '../dev/intc-abi.mjs';
+import { pack, u32 } from '../util/bytes.mjs';
 import { norm, normOut, canonJson } from '../util/tracejson.mjs';
 
 export const FORMAT = 'om1-stage0-ref/2';
-export const FORMAT3 = 'om1-stage0-ref/3';
 export const FORMAT4 = 'om1-stage0-ref/4';
 export const STAGE1_SCENARIOS = ['shoot-tft', 'shoot-evf', 'menu-tft', 'nav-a', 'nav-evf'];
 // The Stage 2 scenarios (replayed at the Player boundary by scenarios/session_replay.mjs)
@@ -44,7 +46,6 @@ const HLE_WIN = [0x89A30000, 0x89A34000];
 const BASE_STUBS = new Set(['memset', 'memcpy']);
 const OSD_DEBUG = 0x8E000000;
 const ENGINE_FIELDS = [['starts', 0x18], ['cmds_executed', 0x1C], ['err_total', 0x08], ['exec_total', 0x2C], ['irq_line', 0x0C]];
-const u32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
 
 // The per-HLE session: Stats always (g_digest is checked on every pass), the tracer when tracing, else the harness
 // digest alone, so that a run with tracing off (bench.mjs) still checks the harness's own writes: final is then
@@ -96,24 +97,25 @@ export class Tracer extends HarnessDigest {
     this.events = []; this.nstops = 0;
     this.hle = null; this.lab = null; this.sim = null;
     this.presented_seen = 0; this.accepted_seen = 0;
-    this.last_exec_raw = null; this.final = null;
+    this.final = null;
     this.fmt = fmtOf(name);
-    this.fmt3 = this.fmt === FORMAT4;   // the /3 extras: devices summaries with the vsc and stub blocks, ...
-    this.fmt4 = this.fmt === FORMAT4;   // ... and /4's: dstep / dnote events, ipi blocks, final.lab and planes
+    // the /3 extras (devices summaries with the vsc and stub blocks, compose counts, the inventory) and /4's (dstep /
+    // dnote events, ipi blocks, final.lab and planes): /4 carries both
+    this.fmt4 = this.fmt === FORMAT4;
     this.stub_hits = null; this.final_lab = null;
   }
   sha(data) { return this.createHash('sha256').update(data).digest('hex'); }
   attach(hle) {
     this.hle = hle;
     const sim = this.sim = hle.sim;
-    this.presented_seen = sim.u32(IRQ.DEBUG + IRQ.D_PRESENTED_TOTAL);
-    this.accepted_seen = sim.u32(IRQ.DEBUG + IRQ.D_ACCEPTED_TOTAL);
+    this.presented_seen = sim.u32(INTC_DEBUG + INTC_D.PRESENTED_TOTAL);
+    this.accepted_seen = sim.u32(INTC_DEBUG + INTC_D.ACCEPTED_TOTAL);
     sim.observer = this;
     hle.stubObserver = (name) => this.on_stub(name);
     hle.composeObserver = (device, nextFrame, result, n0, notes) => this.onCompose(device, nextFrame, result, n0, notes);
     if (this.fmt4) {
       this.lab = hle;                                   // final.planes: the session lab's surfaces
-      this.xcpu_seen = sim.u32(IRQ.DEBUG + IRQ.D_XCPU_TOTAL);
+      this.xcpu_seen = sim.u32(INTC_DEBUG + INTC_D.XCPU_TOTAL);
       hle.labObserver = this;                           // DisplayLab.step / compose call dstep and dnote
     }
   }
@@ -136,19 +138,19 @@ export class Tracer extends HarnessDigest {
     this._irq_rows();
   }
   _ring(totalOff, base, since) {
-    const sim = this.sim, total = sim.u32(IRQ.DEBUG + totalOff);
-    if (total - since > IRQ.RING_SLOTS) throw new Error(`capture: ${total - since} ring entries since the last stop overflow the ring`);
+    const sim = this.sim, total = sim.u32(INTC_DEBUG + totalOff);
+    if (total - since > INTC_RING_SLOTS) throw new Error(`capture: ${total - since} ring entries since the last stop overflow the ring`);
     const rows = [];
     for (let n = since; n < total; n++) {
-      const b = sim.read(IRQ.DEBUG + base + 16 * (n % IRQ.RING_SLOTS), 16);
+      const b = sim.read(INTC_DEBUG + base + 16 * (n % INTC_RING_SLOTS), 16);
       rows.push([u32(b, 0), u32(b, 4), u32(b, 8), u32(b, 12)]);
     }
     return [total, rows];
   }
   _irq_rows() {
     let pres, acc;
-    [this.presented_seen, pres] = this._ring(IRQ.D_PRESENTED_TOTAL, IRQ.D_PRESENTED_RING, this.presented_seen);
-    [this.accepted_seen, acc] = this._ring(IRQ.D_ACCEPTED_TOTAL, IRQ.D_ACCEPTED_RING, this.accepted_seen);
+    [this.presented_seen, pres] = this._ring(INTC_D.PRESENTED_TOTAL, INTC_D.PRESENTED_RING, this.presented_seen);
+    [this.accepted_seen, acc] = this._ring(INTC_D.ACCEPTED_TOTAL, INTC_D.ACCEPTED_RING, this.accepted_seen);
     if (pres.length || acc.length) this.events.push(['irq', pres, acc.map(([lv, pc, lo, hi]) => [lv, pc, lo + hi * 4294967296])]);
   }
   on_stub(name) {
@@ -160,33 +162,33 @@ export class Tracer extends HarnessDigest {
   }
   // ---- summaries
   devices() {
-    const sim = this.sim, d = (o) => sim.u32(IRQ.DEBUG + o);
-    const gate = sim.read(IRQ.DEBUG + IRQ.D_GATE_MODE, 8);
+    const sim = this.sim, d = (o) => sim.u32(INTC_DEBUG + o);
+    const gate = sim.read(INTC_DEBUG + INTC_D.GATE_MODE, 8);
     return {
       t: this._time(),
-      intc: { presented: d(IRQ.D_PRESENTED_TOTAL), accepted: d(IRQ.D_ACCEPTED_TOTAL), errors: d(IRQ.D_ERR_TOTAL),
-        level_mask: d(IRQ.D_LEVEL_MASK), gate: [u32(gate, 0), u32(gate, 4)] },
+      intc: { presented: d(INTC_D.PRESENTED_TOTAL), accepted: d(INTC_D.ACCEPTED_TOTAL), errors: d(INTC_D.ERR_TOTAL),
+        level_mask: d(INTC_D.LEVEL_MASK), gate: [u32(gate, 0), u32(gate, 4)] },
       timer: { ie: sim.u32(IRQ.TIMER_DEBUG + IRQ.T_IE), errors: sim.u32(IRQ.TIMER_DEBUG + IRQ.T_ERR_TOTAL),
         ch1: new IRQ.TimerDebug(sim).channel(1) },
       engine: Object.fromEntries(ENGINE_FIELDS.map(([k, off]) => [k, sim.u32(OSD_DEBUG + off)])),
-      ...(this.fmt3 ? { vsc: vscSummary(sim), stub: { log_total: sim.u32(STUB_WINDOW + 8), denied: sim.u32(STUB_WINDOW + 12) } } : {}),
+      ...(this.fmt4 ? { vsc: vscSummary(sim), stub: { log_total: sim.u32(STUB_WINDOW + 8), denied: sim.u32(STUB_WINDOW + 12) } } : {}),
       ...(this.fmt4 ? { ipi: this.ipiSummary() } : {}),
     };
   }
   // The IPI summary (format /4): pending bits per bank, the xcpu ring total, repeats, +0x810 writes, the last
   // doorbell result, and the xcpu ring rows new since the previous summary.
   ipiSummary() {
-    const sim = this.sim, d = (o) => sim.u32(IRQ.DEBUG + o), total = d(IRQ.D_XCPU_TOTAL);
-    if (total - this.xcpu_seen > IRQ.RING_SLOTS) throw new Error(`capture: ${total - this.xcpu_seen} xcpu ring rows since the last summary overflow the ring`);
+    const sim = this.sim, d = (o) => sim.u32(INTC_DEBUG + o), total = d(INTC_D.XCPU_TOTAL);
+    if (total - this.xcpu_seen > INTC_XCPU_RING_SLOTS) throw new Error(`capture: ${total - this.xcpu_seen} xcpu ring rows since the last summary overflow the ring`);
     const xcpu = [];
     for (let n = this.xcpu_seen; n < total; n++) {
-      const b = sim.read(IRQ.DEBUG + IRQ.D_XCPU_RING + 16 * (n % IRQ.RING_SLOTS), 16);
+      const b = sim.read(INTC_DEBUG + INTC_D.XCPU_RING + 16 * (n % INTC_XCPU_RING_SLOTS), 16);
       xcpu.push([u32(b, 0), u32(b, 4), u32(b, 8), u32(b, 12)]);
     }
     this.xcpu_seen = total;
-    const p = sim.read(IRQ.DEBUG + IRQ.D_PENDING, 16);
-    return { pending: [u32(p, 0), u32(p, 4), u32(p, 8), u32(p, 12)], xcpu_total: total, repeats: d(IRQ.D_IPI_REPEATS),
-      writes: d(IRQ.D_IPI_WRITES), doorbell_result: d(IRQ.D_DOORBELL_RESULT), xcpu };
+    const p = sim.read(INTC_DEBUG + INTC_D.PENDING, 16);
+    return { pending: [u32(p, 0), u32(p, 4), u32(p, 8), u32(p, 12)], xcpu_total: total, repeats: d(INTC_D.IPI_REPEATS),
+      writes: d(INTC_D.IPI_WRITES), doorbell_result: d(INTC_D.DOORBELL_RESULT), xcpu };
   }
   planes() {
     if (this.lab === null || !this.lab.surfaces) return null;
@@ -253,15 +255,14 @@ export function dump(tr, createHash, extra) {
   const stops = tr.events.filter((e) => e[0] === 'stop');
   const kinds = { c: 0, s: 0, b: 0 };
   for (const e of stops) kinds[e[2]]++;
-  const fmt3 = tr.fmt3, n = (kind) => tr.events.filter((e) => e[0] === kind).length;
+  const fmt4 = tr.fmt4, n = (kind) => tr.events.filter((e) => e[0] === kind).length;
   return {
     format: tr.fmt, scenario: tr.name, source: extra.source, rc: extra.rc, env: extra.env,
     counts: { events: tr.events.length, stops: stops.length, kinds, hooks: stops.filter((e) => e[3]).length,
       frames: n('frame'), checks: n('check'),
-      ...(fmt3 ? { composes: n('compose') } : {}), ...(tr.fmt4 ? { dsteps: n('dstep'), dnotes: n('dnote') } : {}) },
+      ...(fmt4 ? { composes: n('compose'), dsteps: n('dstep'), dnotes: n('dnote') } : {}) },
     digests: { full: sha(JSON.stringify(tr.events)), logical: sha(JSON.stringify(logical(tr.events))) },
-    final: { ...tr.final, devices: tr.final_devices, planes: tr.final_planes, ...(tr.fmt4 ? { lab: tr.final_lab } : {}) },
-    stdout: extra.stdout ?? [], ...(fmt3 ? { inventory: inventory(tr) } : {}), events: tr.events,
+    final: { ...tr.final, devices: tr.final_devices, planes: tr.final_planes, ...(fmt4 ? { lab: tr.final_lab } : {}) },
+    stdout: extra.stdout ?? [], ...(fmt4 ? { inventory: inventory(tr) } : {}), events: tr.events,
   };
 }
-export { bytesHex };

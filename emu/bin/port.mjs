@@ -10,15 +10,22 @@
 //   node emu/bin/port.mjs E147
 //   node emu/bin/port.mjs E139 E134       several bodies in one process, in the order given
 //   node emu/bin/port.mjs all             every model but E143, in src/fw/models.mjs's order
+//   node emu/bin/port.mjs prune           the map cache down to the newest OM_PORT_CACHE_KEEP files of each name
 // The refresh after a change to the rules, src/lab or the overrides is `all`: one process shares what a run per body
 // redoes (E143's image and seeds, each body's firmware and rules, a reference's chained port, a map's answers and the
 // images' scans) and writes what one run per body writes, byte for byte. For the 17 bodies with every map from the
 // cache it takes 52 s and 3.4 GB of memory, one run per body 119 s (X, 2026-10-20; 247 s before the placement and the
-// rules shared their scans).
+// rules shared their scans). The maps are cached in emu/out/port-cache (OM_PORT_CACHE: another directory), with the
+// memo of their searches (cachedMap below): after a change to src/lab that names a new address, which changes every
+// direct map's seeds, `all` builds the 18 direct maps again from their memos in 3 to 9 s each and takes 288 s in all,
+// against 2233 s with every map built from scratch (X, 2026-12-05, under a load of about 9). Each write keeps the
+// newest OM_PORT_CACHE_KEEP (default 2) maps and memos of its name.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { buildMap, CODE_BASE } from '../src/fw/xmap.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { buildMap, CODE_BASE, memoToJSON, memoFromJSON } from '../src/fw/xmap.mjs';
+import { cacheFile, toEvict, cacheGroups } from '../src/fw/portcache.mjs';
 import { seedsFor, placer, pairedTwice, carryOverrides, fillUnplaced } from '../src/fw/place.mjs';
 import { KNOBS, knobAddresses, carryKnob } from '../src/fw/knobs.mjs';
 import { MODELS, romPath, resPath } from '../src/fw/models.mjs';
@@ -27,16 +34,45 @@ import { loadAddress } from '../src/lab/resources.mjs';
 import { expandImage } from '../src/fw/expand.mjs';
 import { boardOf } from '../src/fw/board.mjs';
 import { imageBase, resLoader, readFacts, readPlacedFacts, rulePlaces, placedRulePlaces, alias } from '../src/fw/facts.mjs';
+import { LIT, isPortedFile, inBuild } from '../src/fw/portlits.mjs';
 
-const REPO = path.resolve(new URL('../../', import.meta.url).pathname);
+const REPO = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
 const EMU = path.join(REPO, 'emu');
 const PORTS_FILE = path.join(EMU, 'src', 'fw', 'ports.mjs');
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const say = (s) => process.stderr.write(`port: ${s}\n`);
 const PORTED = Object.keys(MODELS).filter((k) => k !== 'E143');
+
+// The map cache (src/fw/portcache.mjs names its files): OM_PORT_CACHE, else emu/out/port-cache. Each write keeps the
+// newest OM_PORT_CACHE_KEEP (default 2) maps and memos of its name and removes the older ones, except those changed in
+// the last 10 minutes, which another port run may still be using; `prune` does the same for every name in the cache.
+const CACHE = process.env.OM_PORT_CACHE ? path.resolve(process.env.OM_PORT_CACHE) : path.join(EMU, 'out', 'port-cache');
+const KEEP = Number(process.env.OM_PORT_CACHE_KEEP ?? 2);
+if (!Number.isInteger(KEEP) || KEEP < 1) { process.stderr.write(`port: OM_PORT_CACHE_KEEP ${process.env.OM_PORT_CACHE_KEEP} is not a whole number of at least 1\n`); process.exit(2); }
+const listCache = () => {
+  const out = [];
+  for (const file of fs.existsSync(CACHE) ? fs.readdirSync(CACHE) : []) {
+    try { out.push({ file, mtimeMs: fs.statSync(path.join(CACHE, file)).mtimeMs }); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+  return out;
+};
+const evict = (files, name, kind, current) => {
+  let n = 0;
+  for (const f of toEvict(files, { name, kind, keep: KEEP, now: Date.now(), current })) {
+    try { fs.unlinkSync(path.join(CACHE, f)); n++; } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+  return n;
+};
+if (process.argv.length === 3 && process.argv[2] === 'prune') {
+  const files = listCache();
+  let n = 0;
+  for (const g of cacheGroups(files)) n += evict(files, g.name, g.kind, null);
+  say(`prune: ${n} of ${files.length} files removed from ${CACHE} (the newest ${KEEP} of each map name and memo kept)`);
+  process.exit(0);
+}
 const codes = process.argv.length === 3 && process.argv[2] === 'all' ? PORTED : process.argv.slice(2);
 if (!codes.length || codes.some((c) => !PORTED.includes(c)) || new Set(codes).size !== codes.length) {
-  process.stderr.write(`port: usage: port.mjs MODEL... | all (each one of ${PORTED.join(', ')}, once)\n`); process.exit(2);
+  process.stderr.write(`port: usage: port.mjs MODEL... | all (each one of ${PORTED.join(', ')}, once) | prune\n`); process.exit(2);
 }
 
 const A = fs.readFileSync(path.join(REPO, romPath(MODELS.E143)));
@@ -45,6 +81,9 @@ const resA = fs.readFileSync(path.join(REPO, resPath(MODELS.E143)));
 // the run-time bases (src/fw/models.mjs image_base), each checked against its reset head's jump (here and in body()):
 // E143's literals are classified at E143's, every address written for the model is at the model's
 const BASE_A = MODELS.E143.image_base;
+// the DRAM sizes the placement bounds a build's DRAM addresses by (src/fw/place.mjs dramTest): E143's from its board,
+// a body's (as a chained port's reference) from what the rules read (facts.board.dram_size), as its preload rows
+const DRAM_A = boardOf('E143').dram_size;
 const checkBase = (c, img, base) => {
   const r = imageBase(img);
   if (r.base !== base) throw new Error(`${c}: src/fw/models.mjs image_base 0x${base.toString(16)}, the reset head's jump at 0x${(CODE_BASE + r.at).toString(16)} gives 0x${r.base.toString(16)}`);
@@ -62,7 +101,7 @@ const bodies = new Map();
 function body(c) {
   if (bodies.has(c)) return bodies.get(c);
   const m = MODELS[c], raw = fs.readFileSync(path.join(REPO, romPath(m)));
-  if (sha(raw) !== m.rom_sha256) throw new Error(`${romPath(m)} is not ${c}'s main code block (BLOBS.sha256)`);
+  if (sha(raw) !== m.rom_sha256) throw new Error(`${romPath(m)} is not ${c}'s main code block (its digest in src/fw/models.mjs, rom_sha256)`);
   checkBase(c, raw, m.image_base);
   const res = fs.readFileSync(path.join(REPO, resPath(m))), board = boardOf(c);
   const img0 = expandImage(new Uint8Array(raw), { base: m.image_base, preload: [] });
@@ -74,7 +113,8 @@ function body(c) {
   }
   const rulePairs = rulePlaces(facts);
   const img = Buffer.from(expandImage(new Uint8Array(raw), { base: m.image_base, preload: facts.board?.preload ?? board.preload }));
-  const b = { code: c, base: m.image_base, res, board, facts, loaderPairs, rulePairs, img };
+  const dram = facts.board?.dram_size ?? board.dram_size;
+  const b = { code: c, base: m.image_base, res, board, facts, loaderPairs, rulePairs, img, dram };
   bodies.set(c, b);
   return b;
 }
@@ -85,17 +125,8 @@ const files = [];
 const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { if (e.name !== 'out' && e.name !== 'node_modules' && e.name !== '__pycache__') walk(p); } else files.push(p); } };
 for (const d of SRC_DIRS) if (fs.existsSync(path.join(EMU, d))) walk(path.join(EMU, d));
 for (const f of fs.readdirSync(EMU)) { const p = path.join(EMU, f); if (fs.statSync(p).isFile()) files.push(p); }
-const LIT = /\b0x([0-9a-fA-F]{8})\b/g;
 const lits = new Set();
-// src/util holds no firmware addresses (its constants, sha256's among them, only look like some)
-// nor do the board and the CPU (their constants are the address map's own: the regions, the reset and vector bases),
-// nor the boot lab, whose addresses are its body's own, not E143's (src/boot/e101.mjs: the E-PM2's), as bin/ustart.mjs
-// keeps its addresses out
-const ported = (rel) => rel.startsWith(`src${path.sep}`) && !rel.startsWith(`src${path.sep}util${path.sep}`) &&
-  !rel.startsWith(`src${path.sep}core${path.sep}`) && rel !== path.join('src', 'machine.mjs') &&
-  !rel.startsWith(`src${path.sep}fw${path.sep}`) &&              // the models' own values, the unpacker, the map
-  !rel.startsWith(`src${path.sep}boot${path.sep}`);
-const portedText = files.filter((f) => f.endsWith('.mjs') && ported(path.relative(EMU, f))).map((f) => [path.relative(EMU, f), fs.readFileSync(f, 'utf8')]);
+const portedText = files.filter((f) => isPortedFile(path.relative(EMU, f).split(path.sep).join('/'))).map((f) => [path.relative(EMU, f), fs.readFileSync(f, 'utf8')]);
 for (const [, t] of portedText) for (const m of t.matchAll(LIT)) lits.add(parseInt(m[1], 16) >>> 0);
 // The literals translated like the others that do not seed the direct maps, each with what its seed did. A seed is
 // anchored where its window is unique in the other build, which can be the wrong place, and a wrong anchor narrows the
@@ -107,28 +138,46 @@ for (const [, t] of portedText) for (const m of t.matchAll(LIT)) lits.add(parseI
 // at the play bring-up (X, 2026-11-02, the direct maps with and without them; that the 0x501e950b pair is the wrong
 // one is I: the other one is the pair the settings DB init's placement and modelcheck's runs rest on)
 const UNSEEDED = new Set([0x501e950b, 0x501e94fd]);
-const { seeds, entries } = seedsFor(A, BASE_A, [...lits].filter((v) => !UNSEEDED.has(v)));
+const { seeds, entries } = seedsFor(A, BASE_A, [...lits].filter((v) => !UNSEEDED.has(v)), DRAM_A);
 
-// A map depends only on its two images, their bases, its seeds and xmap.mjs: cached under emu/out/port-cache as
-// <name>-<key>.json (a re-port after a change to the lab or the overrides skips the minutes the walks take). The
-// seeds keep the lab literals' order of first occurrence (the file walk, then the text), so a change to src/ that
-// moves one literal's first occurrence ahead of another's also changes the key, with the same literal set (X:
-// a comment of the K-CRT-134D change in src/lab/menu.mjs did, until the order was restored).
+// A map depends on its two images, their bases, xmap.mjs and its seeds in their order (src/fw/xmap.mjs buildMap: a walk
+// stops where an earlier one paired, so the order decides the pairs), and is cached as such: <name>-<key>.json, the
+// key over all of them. A change to src/ that adds a lab literal, or moves one's first occurrence (the file walk, then
+// the text) ahead of another's, changes the key of every direct map. What the minutes of a build go to, the searches
+// (each seed's anchor candidates, each gap fill's window), depends on the images, their bases and xmap.mjs only, and is
+// cached under its own key (<name>-<key>.memo.json): a new seed list's map is built again with it, every walk and vote
+// as from scratch, in a few seconds (E146: 23 s from scratch, 2 s with the memo of the seed list before a new seed).
+const readCache = (file) => {
+  let t;
+  try { t = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+  try { fs.utimesSync(file, new Date(), new Date()); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  try { return JSON.parse(t); } catch { say(`${path.basename(file)} is not JSON: built again`); return null; }
+};
+const writeCache = (file, text) => {
+  fs.mkdirSync(CACHE, { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+};
 function cachedMap(name, a, b, baseA, baseB, mapSeeds) {
-  const key = sha(Buffer.concat([Buffer.from(sha(a) + sha(b) + JSON.stringify([baseA, baseB, mapSeeds])), fs.readFileSync(new URL('../src/fw/xmap.mjs', import.meta.url))]));
-  const file = path.join(EMU, 'out', 'port-cache', `${name}-${key.slice(0, 16)}.json`);
-  if (fs.existsSync(file)) {
-    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const xmap = fs.readFileSync(new URL('../src/fw/xmap.mjs', import.meta.url)), pair = sha(a) + sha(b);
+  const key = sha(Buffer.concat([Buffer.from(pair + JSON.stringify([baseA, baseB, mapSeeds])), xmap]));
+  const memoKey = sha(Buffer.concat([Buffer.from(pair + JSON.stringify([baseA, baseB])), xmap]));
+  const file = path.join(CACHE, cacheFile(name, key, 'map')), memoFile = path.join(CACHE, cacheFile(name, memoKey, 'memo'));
+  const j = readCache(file);
+  if (j) {
     const maps = (rows) => new Map(rows.map(([k, m]) => [k, new Map(m)]));
     say(`map ${name} from the cache`);
     return { code: new Int32Array(Buffer.from(j.code, 'base64').buffer.slice(0)), data: maps(j.data), calls: maps(j.calls), ext: maps(j.ext), stats: j.stats };
   }
-  const t0 = Date.now();
-  const m = buildMap(a, b, { baseA, baseB, seeds: mapSeeds, log: say });
-  say(`map ${name} built in ${Math.round((Date.now() - t0) / 1000)} s`);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const t0 = Date.now(), mj = readCache(memoFile);
+  const m = buildMap(a, b, { baseA, baseB, seeds: mapSeeds, memo: mj ? memoFromJSON(mj) : undefined, log: say });
+  say(`map ${name} built in ${Math.round((Date.now() - t0) / 1000)} s${mj ? ' (with the memo of its searches)' : ''}`);
   const rows = (mm) => [...mm].map(([k, v]) => [k, [...v]]);
-  fs.writeFileSync(file, JSON.stringify({ code: Buffer.from(m.code.buffer, m.code.byteOffset, m.code.byteLength).toString('base64'), data: rows(m.data), calls: rows(m.calls), ext: rows(m.ext), stats: m.stats }));
+  writeCache(file, JSON.stringify({ code: Buffer.from(m.code.buffer, m.code.byteOffset, m.code.byteLength).toString('base64'), data: rows(m.data), calls: rows(m.calls), ext: rows(m.ext), stats: m.stats }));
+  writeCache(memoFile, JSON.stringify(memoToJSON(m.memo)));
+  const files = listCache(), gone = evict(files, name, 'map', path.basename(file)) + evict(files, name, 'memo', path.basename(memoFile));
+  if (gone) say(`map ${name}: ${gone} older cache files removed`);
   return m;
 }
 // E143 -> a body, seeded with the lab's literals
@@ -164,14 +213,14 @@ function effective(c) {
   }
   const legAddrs = [...new Set([...[...ref.values()].filter((o) => o.to !== null).map((o) => o.to),
     ...Object.entries(refKnobs).flatMap(([k, v]) => knobAddresses(k, v))])].sort((x, y) => x - y);
-  const leg = seedsFor(rb.img, rb.base, legAddrs);
+  const leg = seedsFor(rb.img, rb.base, legAddrs, rb.dram);
   const legMap = cachedMap(`${R}-${c}`, rb.img, tb.img, rb.base, tb.base, leg.seeds);
-  const legP = placer({ a: rb.img, b: tb.img, baseA: rb.base, baseB: tb.base, map: legMap, entries: leg.entries });
-  const dirP = placer({ a: A, b: tb.img, baseA: BASE_A, baseB: tb.base, map: directMap(c), entries });
+  const legP = placer({ a: rb.img, b: tb.img, baseA: rb.base, baseB: tb.base, map: legMap, entries: leg.entries, dramSize: rb.dram });
+  const dirP = placer({ a: A, b: tb.img, baseA: BASE_A, baseB: tb.base, map: directMap(c), entries, dramSize: DRAM_A });
   const refOverrides = new Map([...ref].filter(([v]) => !own.has(v)));
   const r = carryOverrides({ overrides: refOverrides, leg: legP.mapPlace, direct: dirP.mapPlace, factsRef: rb.facts, factsTgt: tb.facts });
   const knobs = Object.fromEntries(carry.map((k) => [k, carryKnob(k, refKnobs[k], { a: rb.img, b: tb.img, map: legMap, mapPlace: legP.mapPlace })]));
-  const refDirect = placer({ a: A, b: rb.img, baseA: BASE_A, baseB: rb.base, map: directMap(R), entries }).mapPlace;
+  const refDirect = placer({ a: A, b: rb.img, baseA: BASE_A, baseB: rb.base, map: directMap(R), entries, dramSize: DRAM_A }).mapPlace;
   const f = fillUnplaced({ addrs: lits, skip: new Set([...own.keys(), ...ref.keys()]), leg: legP.mapPlace, direct: dirP.mapPlace, refDirect });
   chains.set(c, { ref: R, map: legMap.stats, report: { ...r.report, filled: f.report }, knobs });
   for (const [v, o] of r.carried) eff.set(v, o);
@@ -181,10 +230,12 @@ function effective(c) {
 }
 
 // src/fw/ports.mjs as it is, each body's entries replaced as it is ported
-let ports = {}, allFacts = {}, allKnobs = {};
+let ports = {}, allSame = {}, allKept = {}, allFacts = {}, allKnobs = {};
 if (fs.existsSync(PORTS_FILE)) {
-  const mod = await import(new URL(`file://${PORTS_FILE}?t=${Date.now()}`).href);
+  const mod = await import(`${pathToFileURL(PORTS_FILE).href}?t=${Date.now()}`);
   ports = { ...mod.PORTS };
+  allSame = { ...mod.SAME };
+  allKept = { ...mod.KEPT };
   allFacts = { ...mod.FACTS };
   allKnobs = { ...mod.KNOBS };
 }
@@ -196,6 +247,8 @@ function writePorts() {
   const portLines = [
     '// Cross-build address tables for ported models (generated by bin/port.mjs; read by A() in src/fw/model.mjs).',
     '// Each model maps E143 32-bit addresses that move to the model\'s address, or null when unmapped (UNMAPPED).',
+    '// SAME[model]: the addresses the port saw and left at E143\'s own value; KEPT[model]: those of them it found no',
+    '// place for (src/fw/place.mjs \'kept\'), each reviewed in test/test_portgate.mjs. A() throws for one in neither.',
     '// FACTS[model]: what src/fw/facts.mjs reads from its firmware (the parts: readFacts and readPlacedFacts there;',
     '// src/fw/board.mjs, fact()). KNOBS[model]: the knobs it carries from its reference (src/fw/models.mjs port_via,',
     '// carry; src/fw/knobs.mjs), read through knob().',
@@ -208,6 +261,14 @@ function writePorts() {
     for (let i = 0; i < entries.length; i += 4) portLines.push(`    ${entries.slice(i, i + 4).join(', ')},`);
     portLines.push('  },');
   }
+  for (const [name, all] of [['SAME', allSame], ['KEPT', allKept]]) {
+    portLines.push('};', `export const ${name} = {`);
+    for (const [mCode, l] of Object.entries(all)) {
+      portLines.push(`  ${mCode}: [`);
+      for (let i = 0; i < l.length; i += 9) portLines.push(`    ${l.slice(i, i + 9).map(hex).join(', ')},`);
+      portLines.push('  ],');
+    }
+  }
   portLines.push('};', 'export const FACTS = {');
   for (const [mCode, f] of Object.entries(allFacts)) portLines.push(`  ${mCode}: ${lit(f)},`);
   portLines.push('};', 'export const KNOBS = {');
@@ -216,8 +277,9 @@ function writePorts() {
   fs.writeFileSync(PORTS_FILE, portLines.join('\n'));
 }
 // region constants of the address map itself, never translated: the notation's base, E143's run-time base (the lab
-// uses IMAGE_BASE, src/fw/model.mjs), the two DRAM views
-const FIXED = new Set([CODE_BASE, BASE_A, 0x60000000, 0xa0000000]);
+// uses IMAGE_BASE, src/fw/model.mjs), the two DRAM views, and the CPU window's base (src/dev/bus.mjs WINDOW), inside
+// E143's 512 MiB of DRAM
+const FIXED = new Set([CODE_BASE, BASE_A, 0x60000000, 0xa0000000, 0xb8000000]);
 
 // One body's port: its PORTS, FACTS and KNOBS entries, and emu/out/port/<code>. The placed rules add to copies of the
 // body's facts and rule pairs, which a later body's chained port reads as the reference's (body()).
@@ -232,7 +294,7 @@ function port(code) {
   const overrides = ownOverrides(code);
   const carried = new Map([...effective(code)].filter(([v]) => !overrides.has(v)));
   const chain = chains.get(code) ?? null;
-  const { place, mapPlace } = placer({ a: A, b: B, baseA: BASE_A, baseB: BASE_B, map, entries, scratch: BOARD_B.scratch, loaderPairs, rulePairs, overrides, carried });
+  const { place, mapPlace } = placer({ a: A, b: B, baseA: BASE_A, baseB: BASE_B, map, entries, dramSize: DRAM_A, scratch: BOARD_B.scratch, loaderPairs, rulePairs, overrides, carried });
   // the rules that read code relative to an E143 function, at its place here (src/fw/facts.mjs readPlacedFacts), and the
   // E143 addresses they place (src/fw/facts.mjs placedRulePlaces)
   Object.assign(facts, readPlacedFacts({ img: B, at: (v) => place(v)?.to ?? null }));
@@ -277,6 +339,10 @@ function port(code) {
     else if (unmapped.has(v)) modelPort[v] = null;
   }
   ports[code] = modelPort;
+  // the literals without an entry there that lie in E143's build: seen, and E143's own value here (A() takes them as
+  // such and throws for any other), and the DRAM addresses among them that nothing places
+  allSame[code] = [...lits].filter((v) => inBuild(v) && modelPort[v] === undefined).sort((a, b) => a - b);
+  allKept[code] = allSame[code].filter((v) => table.get(v)?.how === 'kept');
   allFacts[code] = facts;
   if (chain && Object.keys(chain.knobs).length) allKnobs[code] = chain.knobs; else delete allKnobs[code];
   writePorts();

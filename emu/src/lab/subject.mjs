@@ -5,11 +5,11 @@
 // On the camera, CPU 3's MDET runs the subject network on the DML engine, writes the detected subjects' boxes into its
 // frame table and posts UP_FACE to the frame plane; DISP_FRAME (CPU 3 too) then reads the table through FACE's frame
 // getter and MDET's (0x5052202c -> 0x5083a299) and draws the frames. In the lab DISP_FRAME runs natively on the lab CPU
-// for each post to it (camapp.mjs S-DISPFRAME). Where MDET_DL runs natively too (E143: the body that gives both the
-// subject and the mdet facts, src/fw/models.mjs; mdet.mjs S-MDETDL), MDET's own code writes the table, the getter's
-// aspect pair and its active byte and posts UP_FACE (spec 5.5): there S-SUBJECT writes nothing and SubjectFrames serves
-// S-TAKEMDET's conditions (live(), kind()) and S-DML's boxes (frames()); S-TAKEFRAME adds the frame mode's subject bit
-// (camapp.mjs take_subject_frames). No body gives the subject facts without the mdet ones today, so the stand-in below
+// for each post to it (camapp.mjs S-DISPFRAME). Where MDET_DL runs natively too (E143, and E146 and E147: the bodies
+// that give both the subject and the mdet facts, src/fw/models.mjs, src/fw/facts.mjs mdetFacts; mdet.mjs), MDET's own
+// code writes the table, the getter's aspect pair and its active byte and posts UP_FACE (spec 5.5): there S-SUBJECT
+// writes nothing and SubjectFrames serves S-TAKEMDET's conditions (live(), kind()) and S-DML's boxes (frames());
+// S-TAKEFRAME adds the frame mode's subject bit (camapp.mjs take_subject_frames). No body gives the subject facts without the mdet ones today, so the stand-in below
 // runs only where a test takes the mdet facts away (test_subject.mjs subjectStandInSession).
 // Where MDET does not run, S-SUBJECT stands in for MDET at that seam (the spec's S1): while the camera's own
 // subject-detection setting names a kind and S-SCENE's live view shows a subject of that kind, it writes MDET's frame
@@ -29,31 +29,40 @@
 //     one of its conditions clears it (D), and when those hold in the lab is not read, so S-SUBJECT adds the bit while
 //     it shows frames and takes it away after (I).
 // The boxes: S-SCENE's subject boxes (scene.mjs subjectsAt, fractions of its frame) placed where the lab shows that
-// frame on the panel (display.mjs LV_SCALED: the TH request's scaled size and offset), then into DISP_FRAME's plane (the
+// frame on the panel (play.mjs lv_geometry: the TH request's crop, size and offset), then into DISP_FRAME's plane (the
 // TFT's plane is the panel's coordinates, the EVF's is drawn at twice its size: X, docs/om1-vsc-spec.md A19), clipped to
 // the transform's clip rectangle and taken back through the transform DISP_FRAME will use (read from its table with
 // the firmware's own index and row functions, D), so that DISP_FRAME's forward transform lands the frame on the subject
-// as the panel shows it. S-SCENE's 3:2 frame fills the panel, wider than the camera's 4:3 image area on it (the TFT's
-// x 50..850); a subject or the part of one outside that area is cut by the transform's clip (I: the camera's network
-// would not see it there).
+// as the panel shows it. The image fills the transform's clip rectangle (X, 4:3 on the TFT: x 50..850; lvarea.mjs), so
+// what the aspect ratio's crop leaves out is cut by the clip (I: the camera's network would not see it there).
 // When: after lab time passed (camapp.mjs tick), with the application started on its shooting screen and S-SCENE's
 // live view showing the live scene (not the menu's stopped through image, a rec view or a played image); the table is
 // written and posted when the boxes, the kind or the output change, at most every 1/15 s of lab time (S-SCENE's
 // frame step). The setting is read through the firmware's property read, as TAKE reads it (D).
 import { FirmwareError } from './hle.mjs';
 import { pack } from '../util/bytes.mjs';
-import { LV_SCALED } from './display.mjs';
 import * as SC from './scene.mjs';
+import { inWindow } from './lvarea.mjs';
+import { hex8 as h8 } from '../util/hex.mjs';
 
-export class SubjectError extends FirmwareError {}
+class SubjectError extends FirmwareError {}
 
-// MDET's kinds (0x50338100: 0 OFF, 1 MOTOR_SPORTS, 2 AIRPLANE, 3 TRAIN, 4 BIRD, 5 ANIMAL, D) for scene.mjs's classes
-export const KINDS = { 1: 'motorsports', 2: 'airplanes', 3: 'trains', 4: 'birds', 5: 'animals' };
+// MDET's kinds (0x50338100: 0 OFF, 1 MOTOR_SPORTS, 2 AIRPLANE, 3 TRAIN, 4 BIRD, 5 ANIMAL, D) for scene.mjs's classes;
+// 6 HUMAN on E146 and E147 alone (docs/om1-subject-spec.md 3.5; mdet.kinds, the number a body takes, bounds them): the
+// person of scenesubjects.mjs. The riders of scene.mjs's presets are none of its (whether that network would report one is ?)
+export const KINDS = { 1: 'motorsports', 2: 'airplanes', 3: 'trains', 4: 'birds', 5: 'animals', 6: 'humans' };
+// The boxes [x0, y0, x1, y1] of frame-table records by their size (src/fw/models.mjs subject.table): E143's 16 bytes are
+// four corners (corners below); E146's and E147's 24 give the box as {cx, cy, w, h} at +16, which their writer copies
+// from LAF's record +8 (E147 0x50851c0a..0x50851c5c) and DISP_FRAME reads from its copy of the getter's answer
+// (E147 0x51022172, D); their first 16 bytes the writer leaves alone (D)
+export const TABLE_BOX = {
+  16: (w) => [w[0], w[1], w[6], w[7]],
+  24: (w) => [w[8] - (w[10] >> 1), w[9] - (w[11] >> 1), w[8] - (w[10] >> 1) + w[10], w[9] - (w[11] >> 1) + w[11]],
+};
 // DISP_FRAME's plane in the panel's coordinates: the scale (X, docs/om1-vsc-spec.md A19: the TFT's plane 1:1, the
 // EVF's 800-wide plane shown at 1600 x 1200)
-export const PLANE_SCALE = { tft: 1, evf: 2 };
+const PLANE_SCALE = { tft: 1, evf: 2 };
 const STATE_SHOOTING = 0x0108, FRAME_MODE_FACE = 1;   // the GUI's shooting screen (camapp.mjs S-EXPOSE's); TAKE's bit
-const h8 = (v) => '0x' + (v >>> 0).toString(16).padStart(8, '0');
 
 // The transform DISP_FRAME applies to a frame record (0x500259bd) as {num, den, off, clip} per axis, from its 24 bytes
 export function transformOf(bytes) {
@@ -85,11 +94,12 @@ export class SubjectFrames {
     this.last = null;           // the last table written: { kind, device, aspect, t, frames: [[x0, y0, x1, y1] ...] }
   }
   get used() { return this.posts > 0; }
-  // Whether the live scene is on the screen with the application on its shooting screen
-  live() {
+  // Whether the through image shows the live scene, and that with the application on its shooting screen
+  shown() {
     const s = this.s, sc = s.scene;
-    return !!(sc && sc.liveview && !s.through_off && !s.recview_hold && !s.playview_hold && s.lab.state() === STATE_SHOOTING);
+    return !!(sc && sc.liveview && !s.through_off && !s.recview_hold && !s.playview_hold);
   }
+  live() { return this.shown() && this.s.lab.state() === STATE_SHOOTING; }
   call(fn, regs = null) { return this.s.lab.call(fn, regs, null, null, 2000000); }
   // The setting's kind, through the firmware's property read as TAKE reads it
   kind() { return this.call(this.f.prop_read, { d0: this.f.setting, a0: 0, d1: 0 }).d0 & 0xFF; }
@@ -102,8 +112,8 @@ export class SubjectFrames {
     const sc = s.scene, { step: n, t } = s.scene_step();
     const kind = this.kind();
     if (!Object.hasOwn(KINDS, kind)) { if (this.key !== null) this.clear(`the setting is ${kind}`); return; }
-    const step = JSON.stringify([kind, sc.preset, sc.layers, sc.lens, n, s.device]);
-    if (step === this.step) return;
+    const step = [kind, SC.sceneKey(sc, 'subject'), n, s.device, s.lv?.geometry, JSON.stringify(s.lv_window())];   // the scene's part recomputed only after a change
+    if (this.step !== null && step.every((v, i) => v === this.step[i])) return;
     this.step = step;
     const frames = this.frames(kind, t);
     const key = JSON.stringify([kind, s.device, frames.boxes, frames.aspect]);
@@ -114,23 +124,43 @@ export class SubjectFrames {
   }
   // The frames for the subjects of the kind at time t (s): their boxes in MDET's coordinates, the larger first, the
   // boxes of their parts placed the same way ({name: box} per subject, a part with nothing inside the clip left out;
-  // S-DML writes them, S-SUBJECT does not), and the aspect code DISP_FRAME computes for the frame
+  // S-DML writes them, S-SUBJECT does not), the subjects' distances, their groups of the network's
+  // classes (scene.mjs SUBJECTS) and the aspect code DISP_FRAME computes for the frame
   frames(kind, t) {
-    const s = this.s, [src, size, off] = LV_SCALED[s.device], scale = PLANE_SCALE[s.device];
-    const aspect = this.call(this.f.aspect_code).d0 & 0xFF;
+    const { aspect, height, place } = this.placer();
     const pair = this.f.aspect_pairs[aspect];
     if (!pair) throw new SubjectError(`S-SUBJECT: DISP_FRAME's aspect code ${aspect} has no pair in MDET's getter (0x5083a368..0x5083a3f8)`);
-    const tr = this.transform(aspect);
-    const subjects = SC.subjectsAt(s.scene, t, src[1] / src[0]).filter((x) => x.subject === KINDS[kind]).sort((a, b) => b.area - a.area);
-    const boxes = [], parts = [];
-    const place = ([u0, v0, u1, v1]) => toMdet([off[0] + u0 * size[0], off[1] + v0 * size[1], off[0] + u1 * size[0], off[1] + v1 * size[1]].map((v) => v / scale), tr);
+    const subjects = SC.subjectsAt(this.s.scene, t, height).filter((x) => x.subject === KINDS[kind]).sort((a, b) => b.area - a.area);
+    const boxes = [], parts = [], depths = [], groups = [];
     for (const sub of subjects) {
       const m = place(sub.box);
       if (m === null || boxes.length >= this.f.table.max) continue;
-      boxes.push(m);
+      boxes.push(m); depths.push(sub.depth_m); groups.push(sub.group);
       parts.push(Object.fromEntries(Object.entries(sub.parts ?? {}).map(([name, b]) => [name, place(b)]).filter(([, b]) => b !== null)));
     }
-    return { t, aspect, pair, boxes, parts };
+    return { t, aspect, pair, boxes, parts, depths, groups };
+  }
+  // Every subject in view at time t (s), of any kind, as {layer, box} in the same frame (S-TRCRESULT, trcsrc.mjs)
+  things(t) {
+    const { height, place } = this.placer();
+    return SC.subjectsAt(this.s.scene, t, height).map((x) => ({ layer: x.layer, box: place(x.box) })).filter((x) => x.box !== null);
+  }
+  // Where a part of the scene's frame lies in the 640 x 480 frame a detector works in, by the way DISP_FRAME draws that
+  // frame's places on the panel, taken back: {aspect: its aspect code, height: the frame's over its width, place([u0,
+  // v0, u1, v1], fractions of the frame): the box, or null where nothing of it is inside the clip, axes: the same the
+  // other way, per axis {from, per, clip}: the place m of the 640 x 480 frame shows the fraction from + per m of what
+  // the live view shows (its window), for m inside the clip (mdetnet.mjs)}. Used by face.mjs too
+  placer() {
+    const s = this.s, { frame, crop, src, size, at } = s.lv?.device === s.device ? s.lv.geometry : s.lv_geometry(), scale = PLANE_SCALE[s.device];
+    const aspect = this.call(this.f.aspect_code).d0 & 0xFF, tr = this.transform(aspect);
+    const on = (u, k) => at[k] + ((u * frame[k] - crop[k]) * size[k]) / src[k];       // a fraction of the frame, on the panel
+    const window = s.lv_window();                                                     // (magnified: of the part it shows)
+    const axes = [tr.x, tr.y].map(({ num, den, off, clip }, k) => ({ from: (((off * scale - at[k]) * src[k]) / size[k] + crop[k]) / frame[k],
+      per: ((num / den) * scale * src[k]) / size[k] / frame[k], clip: clip.map((v) => ((v - off) * den) / num) }));
+    return { aspect, height: frame[1] / frame[0], axes, place: (box) => {
+      const b = inWindow(box, window);
+      return b && toMdet([on(b[0], 0), on(b[1], 1), on(b[2], 0), on(b[3], 1)].map((v) => v / scale), tr);
+    } };
   }
   // DISP_FRAME's transform for the output it draws on and the aspect code: the table's pointer by the firmware's index
   // function, its row by the row function (src/fw/models.mjs subject.transform)
@@ -150,6 +180,7 @@ export class SubjectFrames {
   // UP_FACE
   write(kind, { t, aspect, pair, boxes }) {
     const lab = this.s.lab, tb = this.f.table;
+    if (tb.size !== 16) throw new SubjectError(`S-SUBJECT: this body's frame table has ${tb.size}-byte records, of which only the box is read, not E143's four corners`);
     lab.sim.write(tb.main[0], Uint8Array.of(0));
     lab.sim.write(tb.part[0], Uint8Array.of(0));
     boxes.forEach((b, i) => lab.sim.write(tb.list + 16 * i, pack('<8H', ...corners(b))));

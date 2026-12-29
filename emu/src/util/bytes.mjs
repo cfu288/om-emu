@@ -1,5 +1,50 @@
 // Bytes: hex text of a Uint8Array and back, base64 text and back, and little-endian struct packing (pack / unpack /
 // unpackFrom) of the formats the lab reads and writes guest memory in.
+
+// Little-endian reads at offset o of a byte array: u16 / u32 unsigned, i16 / i32 signed (a read past the end takes the
+// missing bytes as 0); pack32(...words) the words as consecutive little-endian u32s (each wrapped to 32 bits, unlike
+// pack('<I')), cat(...parts) the parts concatenated into one Uint8Array.
+export const u16 = (b, o) => b[o] | b[o + 1] << 8;
+export const u32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
+export const i16 = (b, o) => ((b[o] | b[o + 1] << 8) << 16) >> 16;
+export const i32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) | 0;
+export function pack32(...w) {
+  const b = new Uint8Array(4 * w.length), dv = new DataView(b.buffer);
+  w.forEach((v, i) => dv.setUint32(4 * i, v >>> 0, true));
+  return b;
+}
+export function cat(...parts) {
+  let n = 0, o = 0;
+  for (let k = 0; k < parts.length; k++) n += parts[k].length;
+  const out = new Uint8Array(n);
+  for (let k = 0; k < parts.length; k++) {
+    const p = parts[k];
+    if (p.length > 32) out.set(p, o); else for (let i = 0; i < p.length; i++) out[o + i] = p[i];     // (set costs more for a few)
+    o += p.length;
+  }
+  return out;
+}
+// Gives a buffer's memory back at once: the array has no bytes afterwards (its buffer is detached), so only its last
+// user calls this. A collector frees a large buffer some time after its last use, and until then a tab counts it; the
+// unpacking of a .BIN and the frames drawn leave hundreds of MB so. An array that is a part of a larger buffer is left
+// as it is, and where the engine cannot (before ArrayBuffer.prototype.transfer) the collector has it, as before.
+export function giveBack(bytes) {
+  const b = bytes?.buffer;
+  if (b instanceof ArrayBuffer && bytes.byteLength === b.byteLength && b.byteLength > 0 && typeof b.transfer === 'function') b.transfer(0);
+}
+// whether two Uint32Arrays hold the same first n words, and whether two Uint8Arrays of one length hold the same bytes
+// (word by word where both start on a word)
+export function sameWords(a, b, n) {
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+export function sameBytes(a, b) {
+  const n = a.length, words = (a.byteOffset | b.byteOffset) & 3 ? 0 : n >>> 2;
+  if (b.length !== n) return false;
+  if (words && !sameWords(new Uint32Array(a.buffer, a.byteOffset, words), new Uint32Array(b.buffer, b.byteOffset, words), words)) return false;
+  for (let i = 4 * words; i < n; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
 const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
 export function bytesHex(b) { let s = ''; for (let i = 0; i < b.length; i++) s += HEX[b[i]]; return s; }
 export function hexBytes(s) {
@@ -105,8 +150,14 @@ function readFields(codes, b, o) {
 }
 const SIZES = { B: 1, H: 2, h: 2, I: 4, i: 4, Q: 8, x: 1 };
 function parseFmt(fmt) {
-  if (fmt[0] !== '<') throw new Error('pack: little-endian formats only');
+  if (typeof fmt !== 'string' || fmt[0] !== '<') throw new StructError('pack: little-endian formats only');
   const out = [];
-  for (const m of fmt.slice(1).matchAll(/(\d*)([BHhIiQx])/g)) for (let k = 0; k < (m[1] ? +m[1] : 1); k++) out.push(m[2]);
+  let pos = 1;
+  for (const m of fmt.slice(1).matchAll(/(\d*)([BHhIiQx])/g)) {
+    if (m.index + 1 !== pos) throw new StructError(`pack: bad format '${fmt}'`);
+    pos = m.index + 1 + m[0].length;
+    for (let k = 0; k < (m[1] ? +m[1] : 1); k++) out.push(m[2]);
+  }
+  if (pos !== fmt.length) throw new StructError(`pack: bad format '${fmt}'`);
   return out;
 }

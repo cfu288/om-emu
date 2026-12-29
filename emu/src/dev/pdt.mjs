@@ -1,8 +1,8 @@
 // S-PDT: the PDT / TRC unit (board pdt; docs/om1-subject-spec.md 2.2 and 5.8), the two engines LAF's tracking on CPU 3
 // drives: PDT (page +0x2000, IRQ pdt) and TRC, the colour tracker (page +0x3000, IRQ trc). A register file at the
 // board's base with the behaviour the firmware's drivers rely on; neither engine's computation is modelled: what a run
-// writes to its result registers is the lab's (source, below), zeros without it. The drivers' addresses and their
-// evidence are in src/fw/board.mjs pdt's comment and the spec's 2.2.
+// writes to its result registers is the lab's (source, below; TRC's in a session: src/lab/trcsrc.mjs), zeros without it.
+// The drivers' addresses and their evidence are in src/fw/board.mjs pdt's comment and the spec's 2.2.
 //
 //   common page (trac_drv_*: 0x507fa1e9..0x507fa937)
 //   +0x000  the unit's reset (I): 0 at the first open, 1 at the last close (storage); a start while it is 1 is UNKNOWN
@@ -21,7 +21,9 @@
 //           write 1 to clear; which bit is ?); the IRQ is high while a bit is set
 //   +0x00c  written 1 before each start (I: a clear), +0x010 and +0x014 the close's and the open's words (PDT 3, 3;
 //           TRC 1 and bits 0 and 1): storage
-//   +0x018  start: a write with bit 0 set starts a run (TRC's open sets bit 1 alone, storage); the parameter registers
+//   +0x018  start: a write with bit 0 set starts a run, and the bit then reads 0 (I: TRC's open reads the word, sets
+//           bit 1 and writes it back, 0x507faa5e..0x507faa65, so a bit left over from before the last close would
+//           start a run with no parameters); the other bits are storage; the parameter registers
 //           written since the last start are kept as the run's image (the debug API's pdt op), the result registers
 //           take the lab's source's words, and the run completes after RUN_NS of lab time (A-PDT-1)
 //   parameters: PDT +0x201c..+0x21fc; TRC +0x301c..+0x3334 and +0x35c0..+0x362c (storage)
@@ -32,10 +34,10 @@
 // engine runs are UNKNOWN (a bus error, printed for a CPU access). The YC frames the parameters address are not read.
 // Built by the machine on a board that gives pdt (src/machine.mjs); passive until the firmware writes it.
 import { BUS, K_MMIO, addRegion, ctx } from '../core/mem.mjs';
+import { hex8 } from '../util/hex.mjs';
 
-const hex8 = (v) => '0x' + (v >>> 0).toString(16).padStart(8, '0');
-export const PDT_SIZE = 0x4000;
-export const RESET = 0x000, HOLD = 0x004, FLUSH = 0x010;
+const PDT_SIZE = 0x4000;
+const RESET = 0x000, HOLD = 0x004, FLUSH = 0x010;
 const LLF = [[0x108, 0x11c], [0x148, 0x15c], [0x16c, 0x16c]];
 // an engine's page: its base, its words, its parameter ranges and its result range [first, last] (D: the drivers'
 // operands, 0x9be02000..0x9be0225c and 0x9be03000..0x9be0362c, 558 addresses in all with the common page's)
@@ -43,13 +45,14 @@ export const ENGINES = {
   pdt: { page: 0x2000, params: [[0x201c, 0x21fc]], result: [0x2200, 0x225c] },
   trc: { page: 0x3000, params: [[0x301c, 0x3334], [0x35c0, 0x362c]], result: [0x3338, 0x35a4] },
 };
-export const E_RESET = 0x000, E_WRITE = 0x004, E_STATUS = 0x008, E_CLEAR = 0x00c, E_CLOSE = 0x010, E_OPEN = 0x014, E_START = 0x018;
+const ENGINE_LIST = Object.entries(ENGINES);
+const E_RESET = 0x000, E_WRITE = 0x004, E_STATUS = 0x008, E_CLEAR = 0x00c, E_CLOSE = 0x010, E_OPEN = 0x014, E_START = 0x018;
 export const S_DONE = 0x1;
 // A-PDT-1: a run of either engine takes 2 ms of lab time (I: neither engine's time per frame is known; the drivers
 // wait for the interrupt, so only the lab's pace depends on it)
 export const RUN_NS = 2e6;
 // the runs whose images are kept per engine (the newest)
-export const IMAGES_KEPT = 16;
+const IMAGES_KEPT = 16;
 const inRanges = (off, rs) => rs.some(([a, b]) => off >= a && off <= b);
 
 export class Pdt {
@@ -69,7 +72,7 @@ export class Pdt {
     for (const { page } of Object.values(ENGINES)) this.regs[page >> 2] = 1;
     addRegion({ base: cfg.base, size: PDT_SIZE, kind: K_MMIO, name: 'om1.pdt',
       dev: { read: (a, w, dbg) => this.read(a - cfg.base, w, dbg), write: (a, v, w, dbg) => this.write(a - cfg.base, v, w, dbg) } });
-    clock.add({ next: () => Math.min(...Object.values(this.e).map((x) => x.due)), fire: (at) => this.complete(at) });
+    clock.add({ next: () => Math.min(this.e.pdt.due, this.e.trc.due), fire: (at) => this.complete(at) });
   }
   unknown(kind, off, size, value, dbg, why = '') {
     if (!dbg) this.m.stderr(`om-emu: om1.pdt UNKNOWN ${kind} ${hex8(this.cfg.base + off)} size ${size} value ${hex8(value)} pc ${hex8(ctx.pc())}${why ? ` (${why})` : ''}`);
@@ -77,12 +80,11 @@ export class Pdt {
   }
   // the engine whose page holds off and the register's offset within it, or null for the common page
   engine(off) {
-    for (const [name, E] of Object.entries(ENGINES)) if (off >= E.page && off < E.page + 0x1000) return [name, E, off - E.page];
+    for (const [name, E] of ENGINE_LIST) if (off >= E.page && off < E.page + 0x1000) return [name, E, off - E.page];
     return null;
   }
-  known(off) {
+  known(off, en = this.engine(off)) {
     if (off === RESET || off === HOLD || off === FLUSH || inRanges(off, LLF)) return true;
-    const en = this.engine(off);
     if (!en) return false;
     const [, E, r] = en;
     return r <= E_START || inRanges(off, E.params) || (off >= E.result[0] && off <= E.result[1]);
@@ -91,16 +93,16 @@ export class Pdt {
   busy(name) { return this.e[name].due !== Infinity; }
   update(name) { this.intc.setLine(this.cfg.irqs[name], this.e[name].status !== 0); }
   read(off, size, dbg) {
-    if (size !== 4 || (off & 3) || !this.known(off)) return this.unknown('read', off, size, 0, dbg);
     const en = this.engine(off);
+    if (size !== 4 || (off & 3) || !this.known(off, en)) return this.unknown('read', off, size, 0, dbg);
     if (en && en[2] === E_STATUS) return this.e[en[0]].status;
     if (off === FLUSH) return 0;
     return this.regs[off >> 2];
   }
   write(off, value, size, dbg) {
     value >>>= 0;
-    if (dbg || size !== 4 || (off & 3) || !this.known(off)) return this.unknown('write', off, size, value, dbg);
     const en = this.engine(off);
+    if (dbg || size !== 4 || (off & 3) || !this.known(off, en)) return this.unknown('write', off, size, value, dbg);
     if (en) {
       const [name, E, r] = en, x = this.e[name];
       if (r === E_STATUS) { x.status = (x.status & ~value) >>> 0; this.update(name); return; }
@@ -108,7 +110,7 @@ export class Pdt {
       if (r === E_START && (value & 1)) {
         if (this.regs[RESET >> 2] || this.regs[HOLD >> 2] || this.regs[E.page >> 2]) return this.unknown('write', off, size, value, dbg, `a start of ${name} while the unit or the engine is held in reset`);
         if (this.busy(name)) return this.unknown('write', off, size, value, dbg, `a start of ${name} while its run is in progress`);
-        this.regs[off >> 2] = value;
+        this.regs[off >> 2] = (value & ~1) >>> 0;
         return this.start(name, E);
       }
       if (inRanges(off, E.params)) x.written.set(off, value);

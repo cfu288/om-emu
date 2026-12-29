@@ -2,7 +2,8 @@
 //   sessionUnits    (firmware-free) the script splitter (quotes, comments), every token form and its refusals, each
 //                   step's Player inputs (a press: down, 150 ms, up, the settle; each wait the session's, sent in
 //                   WAIT_SLICE_MS slices toward its end; a play WAIT token as written), every expect on fakes with its
-//                   negative control (gui = and ~, mem = and !=, card, standin, exif = and ~), the Exif fields by
+//                   negative control (gui = and ~, mem = and !=, setting = and !=, card, standin, exif = and ~), a
+//                   setting:ID|NAME's input (the setting op), the Exif fields by
 //                   name (UserComment after its character code), the parser's rest positional, and bin/session.mjs's
 //                   usage errors (exit 2 before any lab: an unknown option or token, a bad --loaded, --settle -1, a
 //                   malformed --card-put, --main with --patch, a missing --script), and its usage header against
@@ -21,7 +22,9 @@
 //                   --out it cannot make and a shot it cannot write exit 1 with the reason on one line, a control the
 //                   model lacks is a usage error; main_dial:+1 and sub_dial:-1 each run and change the frame; the
 //                   module API's input(): a harness token (SET:) and a call sent through it are listed in the summary
-//                   (harness_inputs, calls, via 'input'), a read and a call that fails (over its budget) are not. E147
+//                   (harness_inputs, calls, via 'input'), a read and a call that fails (over its budget) are not;
+//                   switch:power=0 and power end the session as power:off does, a key after them fails; --frame-errors: a
+//                   refused composite is counted and the shot of the older frame marked; with fail both fail. E147
 //                   (bin/test.mjs runs it in a child with OM_EMU_MODEL=E147): a synthetic om3-patch-2 file the test
 //                   writes (16 bytes of the main block's 0xFF padding at 0x107f00, in the tail of the reset head's
 //                   first copy, loaded, never run) as --patch: the patched and audit start lines, S-SECLOADED and
@@ -30,8 +33,9 @@
 //                   ART (the getter's 899, the record's carried), no poke; control: the same file with a run in the
 //                   0xFF tail past section 10's loaded end, reported by the start line and the summary's audit
 //                   (unloaded), read as S-STALERAM's fill, a write reported as a poke, a failed expect exiting 1;
-//                   'wait:2000' and 'wait:1500 wait:500' end at the same lab time, GUI and frame, past the power-on
-//                   screen (control: one WAIT input per wait, they did not)
+//                   'wait:2000' and 'wait:1500 wait:500' end on the same GUI and frame, past the power-on screen, each
+//                   wait within one slice and the last input's rests of its lab time (control: one WAIT input per
+//                   wait, they did not)
 //   node emu/test/test_session.mjs [--units] [--session]       (OM_EMU_MODEL=E147 for the OM-3)
 import fs from 'node:fs';
 import path from 'node:path';
@@ -78,7 +82,14 @@ export function sessionUnits() {
     ['write:0x10=00ff', '{"kind":"write","addr":16,"hex":"00ff"}'],
     ['call:0x603f0111:d0=901,a0=0x10,limit=5000', `{"kind":"call","fn":${0x603f0111},"regs":{"d0":901,"a0":16},"limit":5000,"space":null}`],
     ['call:0x10:space=notation', '{"kind":"call","fn":16,"regs":{},"limit":null,"space":"notation"}'],
+    ['setting:MODE_MOVIE', '{"kind":"setting","setting":"MODE_MOVIE"}'], ['setting:44', '{"kind":"setting","setting":44}'], ['setting:0x2c', '{"kind":"setting","setting":44}'],
+    ['setting:269:bank=5', '{"kind":"setting","setting":269,"bank":5,"row":0}'], ['setting:MODE_MOVIE:bank=0,row=1', '{"kind":"setting","setting":"MODE_MOVIE","bank":0,"row":1}'],
+    ['settings-save:a/s.txt', '{"kind":"settings-save","save":["current"],"file":"a/s.txt"}'], ['settings-save:current,c1=s.txt', '{"kind":"settings-save","save":["current","c1"],"file":"s.txt"}'],
+    ['settings-save:all=s.txt', '{"kind":"settings-save","save":["all"],"file":"s.txt"}'], ['settings-load:s.txt', '{"kind":"settings-load","file":"s.txt"}'],
+    ['expect:setting:MODE_MOVIE=1', '{"kind":"expect","expect":{"what":"setting","setting":"MODE_MOVIE","op":"=","value":1}}'],
+    ['expect:setting:2!=-256', '{"kind":"expect","expect":{"what":"setting","setting":2,"op":"!=","value":-256}}'],
     ['card-ls', '{"kind":"card-ls"}'], ['card-get:\\DCIM\\X.JPG=x.jpg', '{"kind":"card-get","path":"DCIM/X.JPG","local":"x.jpg"}'], ['exif:DCIM/100OMSYS/*.JPG', '{"kind":"exif","path":"DCIM/100OMSYS/*.JPG"}'],
+    ['card-put:\\OM3MOD\\A.BIN=a.bin', '{"kind":"card-put","path":"OM3MOD/A.BIN","local":"a.bin"}'], ['card-photo:my=a.jpg', '{"kind":"card-put","photo":true,"local":"my=a.jpg"}'],
     ['expect:gui=SS_MENU/ID_ST_MENU', '{"kind":"expect","expect":{"what":"gui","op":"=","text":"SS_MENU/ID_ST_MENU"}}'],
     ['expect:gui~PICTUREMODE', '{"kind":"expect","expect":{"what":"gui","op":"~","text":"PICTUREMODE"}}'],
     ['expect:mem:0x20=FF03', '{"kind":"expect","expect":{"what":"mem","addr":32,"op":"=","hex":"ff03"}}'],
@@ -89,8 +100,8 @@ export function sessionUnits() {
   ];
   for (const [x, want] of forms) { const got = thrown(() => p(x)) ?? p(x); ok(got === want, `${x}: ${got}`); }
   const refusals = ['', 'OK', 'ok:sideways', 'main_dial:+9', 'main_dial:+0', 'wait:-1', 'wait:1.5', 'read:0x10:0', 'read:0x10:70000', 'read:zz:4', 'write:0x10=abc',
-    'write:0x1ffffffff=00', 'call:0x10:sp=1', 'call:0x10:d0', 'call:0x10:d0=0x100000000', 'call:0x10:space=flash', 'shot:a.jpg', 'card-get:A.JPG', 'exif:DCIM/*/A.JPG',
-    'expect:gui', 'expect:mem:0x10=a', 'expect:exif:A.JPG:Nope=1', 'expect:standin:lower', 'expect:nothing', 'switch:creative_dial', 'hold:ok:x', 'restart:x', 'a-b'];
+    'write:0x1ffffffff=00', 'call:0x10:sp=1', 'call:0x10:d0', 'call:0x10:d0=0x100000000', 'call:0x10:space=flash', 'shot:a.jpg', 'card-get:A.JPG', 'card-put:A.JPG', 'card-put:DCIM/*.JPG=a.jpg', 'card-photo', 'card-photo:', 'exif:DCIM/*/A.JPG',
+    'expect:gui', 'expect:mem:0x10=a', 'setting', 'setting:', 'setting:mode_movie', 'setting:-1', 'setting:MODE MOVIE', 'setting:44:bank=', 'setting:44:bank=-1', 'setting:44:row=1', 'setting:44:bank=1,row=2', 'expect:setting:44:bank=1=0', 'settings-save', 'settings-save:', 'settings-save:c6=s.txt', 'settings-save:all,c1=s.txt', 'settings-save:=s.txt', 'settings-load', 'settings-load:', 'expect:setting:MODE_MOVIE', 'expect:setting:MODE_MOVIE=x', 'expect:exif:A.JPG:Nope=1', 'expect:standin:lower', 'expect:nothing', 'switch:creative_dial', 'hold:ok:x', 'restart:x', 'a-b'];
   for (const x of refusals) ok(thrown(() => parseToken(x)) instanceof TokenError, `refused: ${JSON.stringify(x)} -> ${thrown(() => parseToken(x))?.message ?? 'taken'}`);
   // the Player inputs
   const inp = (x, settle) => JSON.stringify(stepInputs(parseToken(x), settle));
@@ -109,17 +120,26 @@ export function sessionUnits() {
   ok(inp('read:16:4') === '[{"type":"debug","op":"read","addr":16,"size":4}]' && inp('write:16=ab') === '[{"type":"debug","op":"write","addr":16,"hex":"ab"}]', 'read and write');
   ok(inp('call:0x50000010:d1=2,limit=9') === '[{"type":"debug","op":"call","fn":1342177296,"regs":{"d1":2},"limit":9}]', `a call: ${inp('call:0x50000010:d1=2,limit=9')}`);
   ok(['restart', 'shot:a.png', 'card-ls', 'exif:A.JPG', 'expect:gui=X'].every((x) => inp(x) === '[]'), 'the session\'s own steps are not inputs');
+  // a setting by id or by name: the live route's setting op (openSession resolves a name to its id first)
+  ok(inp('setting:44') === '[{"type":"debug","op":"setting","setting":44}]' && JSON.stringify(stepInputs({ ...parseToken('setting:MODE_MOVIE'), id: 44 })) === '[{"type":"debug","op":"setting","setting":44}]',
+    `a setting: ${inp('setting:44')}`);
+  ok(inp('settings-save:c1,c2=s.txt') === '[{"type":"debug","op":"settext","save":["c1","c2"]}]' && JSON.stringify(stepInputs({ ...parseToken('settings-load:s.txt'), data: '3\r\n' })) === '[{"type":"debug","op":"settext","load":"3\\r\\n"}]',
+    `the settings text: ${inp('settings-save:c1,c2=s.txt')}`);
+  ok(inp('setting:269:bank=5,row=1') === '[{"type":"debug","op":"setting","setting":269,"bank":5,"row":1}]', `a setting in a bank: ${inp('setting:269:bank=5,row=1')}`);
   // the expects on fakes: each passes on its match and fails (with what it found) on a mismatch
   const card = new Set(['OM3MOD/LOOKS.BIN']);
   const got = { gui: 'SS_MENU_LV/ID_ST_DIRECT_PICTUREMODE_ART', mem: (a, n) => (a === 0x20 ? 'ff030000' : '00'.repeat(n)).slice(0, 2 * n), card: (x) => (card.has(x) ? {} : null),
-    exif: (x) => (x === 'A.JPG' ? { Model: 'OM-3            ', UserComment: 'Caduceus FILM 5' } : null), standins: ['S-SECLOADED'] };
+    exif: (x) => (x === 'A.JPG' ? { Model: 'OM-3            ', UserComment: 'Caduceus FILM 5' } : null), standins: ['S-SECLOADED'],
+    setting: (v) => ({ id: v === 'MODE_MOVIE' ? 44 : v, name: v === 'MODE_MOVIE' || v === 44 ? 'MODE_MOVIE' : null, value: v === 'MODE_MOVIE' || v === 44 ? 1 : -256 }) };
   const ex = (x) => expectFails(parseToken(x).expect, got);
   const pass = ['expect:gui=SS_MENU_LV/ID_ST_DIRECT_PICTUREMODE_ART', 'expect:gui~PICTUREMODE', 'expect:mem:0x20=ff030000', 'expect:mem:0x20!=00000000', 'expect:mem:0x30=0000',
-    'expect:card:OM3MOD/LOOKS.BIN', 'expect:standin:S-SECLOADED', 'expect:exif:A.JPG:Model~OM-3', 'expect:exif:A.JPG:UserComment=Caduceus FILM 5'];
+    'expect:card:OM3MOD/LOOKS.BIN', 'expect:standin:S-SECLOADED', 'expect:exif:A.JPG:Model~OM-3', 'expect:exif:A.JPG:UserComment=Caduceus FILM 5',
+    'expect:setting:MODE_MOVIE=1', 'expect:setting:44!=0', 'expect:setting:2=-256'];
   const fail = [['expect:gui=SS_MENU_LV', /GUI "SS_MENU_LV\/ID_ST_DIRECT_PICTUREMODE_ART", want "SS_MENU_LV"/], ['expect:gui~SHOOTING', /want one containing "SHOOTING"/],
     ['expect:mem:0x20=ff030001', /0x00000020 holds ff030000, want ff030001/], ['expect:mem:0x30!=0000', /holds 0000, want anything but 0000/],
     ['expect:card:OM3MOD/OTHER.BIN', /no OM3MOD\/OTHER.BIN on the card/], ['expect:standin:S-STALERAM', /S-STALERAM is not among/],
-    ['expect:exif:A.JPG:Model=OM-3', /Model "OM-3            ", want "OM-3"/], ['expect:exif:A.JPG:ImageDescription~FILM', /ImageDescription absent/], ['expect:exif:B.JPG:Model~OM', /no B.JPG on the card/]];
+    ['expect:exif:A.JPG:Model=OM-3', /Model "OM-3            ", want "OM-3"/], ['expect:exif:A.JPG:ImageDescription~FILM', /ImageDescription absent/], ['expect:exif:B.JPG:Model~OM', /no B.JPG on the card/],
+    ['expect:setting:MODE_MOVIE=0', /setting 44 \(MODE_MOVIE\) reads 1, want 0/], ['expect:setting:2!=-256', /setting 2 reads -256, want anything but -256/]];
   for (const x of pass) ok(ex(x) === null, `${x} holds: ${ex(x)}`);
   for (const [x, re] of fail) ok(re.test(ex(x) ?? ''), `control ${x}: ${ex(x) ?? 'held'}`);
   // the Exif fields
@@ -145,20 +165,42 @@ export function sessionUnits() {
   const FORMS = [
     ['KEY (a press', 'ok', 'press'], ['KEY:down', 's2:down', 'edge'], ['KEY:up', 's2:up', 'edge'], ['hold:KEY[:MS]', 'hold:menu', 'hold'], ['hold:KEY[:MS]', 'hold:ok:500', 'hold'],
     ['main_dial:+N', 'main_dial:+3', 'dial'], ['sub_dial:-N', 'sub_dial:-2', 'dial'], ['wait:MS', 'wait:1500', 'wait'],
-    ['WAIT:MS', 'WAIT:20', 'token'], ['EV:...', 'EV:1', 'token'], ['SET:id=v', 'SET:24=3', 'token'], ['GET:id', 'GET:24', 'token'],
+    ['WAIT:MS', 'WAIT:20', 'token'], ['EV:...', 'EV:1', 'token'], ['SET:id=v', 'SET:24=3', 'token'], ['GET:id', 'GET:24', 'token'], ['SET:MODE_SLEEP=60', 'SET:MODE_SLEEP=60', 'token'],
     ['switch:ID=V', 'switch:creative_dial=3', 'switch'], ['switch:ID+N', 'switch:mode_dial+1', 'switch'], ['switch:ID-N', 'switch:mode_dial-1', 'switch'],
     ['power:off', 'power:off', 'power'], ['restart[:card=FILE]', 'restart', 'restart'], ['restart[:card=FILE]', 'restart:card=b.omsd', 'restart'],
     ['shot:FILE.png', 'shot:a.png', 'shot'], ['read:ADDR:LEN', 'read:0x10:4', 'read'], ['dump:ADDR:LEN:FILE', 'dump:0x10:4:d.bin', 'dump'], ['write:ADDR=HEX', 'write:0x10=00ff', 'write'],
     ['call:FN[:d0=..,a0=..,limit=N]', 'call:0x10:d0=1,a0=2,limit=5', 'call'], ['entry=PC', 'call:0x10:entry=0x12', 'call'], ['stop=PC...', 'call:0x10:stop=0x12,stop=0x14', 'call'],
-    ['frame=MASK/SIZE', 'call:0x10:frame=0xf0/20', 'call'], ['space=notation|runtime', 'call:0x10:space=runtime', 'call'], ['call:@FILE', 'call:@q.json', 'call'],
-    ['card-ls', 'card-ls', 'card-ls'], ['card-get:DOS/PATH=LOCAL', 'card-get:DCIM/X.JPG=x.jpg', 'card-get'], ['exif:DOS/PATH', 'exif:DCIM/X.JPG', 'exif'],
+    ['frame=MASK/SIZE', 'call:0x10:frame=0xf0/20', 'call'], ['mdr=V', 'call:0x10:mdr=0x12', 'call'], ['space=notation|runtime', 'call:0x10:space=runtime', 'call'], ['call:@FILE', 'call:@q.json', 'call'],
+    ['setting:ID or setting:NAME', 'setting:44', 'setting'], ['setting:ID or setting:NAME', 'setting:MODE_MOVIE', 'setting'], ['setting:44, setting:MODE_MOVIE', 'setting:MODE_MOVIE', 'setting'], ['setting:ID:bank=N[,row=0|1]', 'setting:269:bank=5,row=1', 'setting'],
+    ['expect:setting:ID=V (or NAME, or !=V)', 'expect:setting:44=1', 'expect'], ['expect:setting:ID=V (or NAME, or !=V)', 'expect:setting:MODE_MOVIE!=1', 'expect'],
+    ['card-ls', 'card-ls', 'card-ls'], ['card-get:DOS/PATH=LOCAL', 'card-get:DCIM/X.JPG=x.jpg', 'card-get'],
+    ['card-put:DOS/PATH=LOCAL', 'card-put:DCIM/X.JPG=x.jpg', 'card-put'], ['card-photo:LOCAL', 'card-photo:x.jpg', 'card-put'], ['exif:DOS/PATH', 'exif:DCIM/X.JPG', 'exif'],
     ['expect:gui=NAME (or ~TEXT)', 'expect:gui=SS_MENU/ID_ST_MENU', 'expect'], ['expect:gui=NAME (or ~TEXT)', 'expect:gui~MENU', 'expect'],
     ['expect:mem:ADDR=HEX (or', 'expect:mem:0x20=ff03', 'expect'], ['!=HEX)', 'expect:mem:0x20!=ff03', 'expect'], ['expect:card:DOS/PATH', 'expect:card:DCIM/X.JPG', 'expect'],
     ['expect:standin:NAME', 'expect:standin:S-CARD', 'expect'], ['expect:exif:DOS/PATH:FIELD=TEXT (or ~TEXT)', 'expect:exif:DCIM/X.JPG:Model=OM-3', 'expect'],
     ['expect:exif:DOS/PATH:FIELD=TEXT (or ~TEXT)', 'expect:exif:DCIM/X.JPG:Model~OM', 'expect'],
     ['trace:PC[,PC...][:stack=N]', 'trace:0x50436558,0x60457578:stack=4', 'trace'], ['trace:mem:ADDR:LEN[:r|w|rw]', 'trace:mem:0x10:4:rw', 'trace'], ['trace:off', 'trace:off', 'trace'],
-    ['break:PC[,PC...]', 'break:0x50436558', 'break'], ['break:mem:ADDR:LEN[:r|w|rw]', 'break:mem:0x10:4', 'break'], ['break:off', 'break:off', 'break'], ['until resume', 'resume', 'resume'],
+    ['break:PC[,PC...]', 'break:0x50436558', 'break'], ['break:mem:ADDR:LEN[:r|w|rw]', 'break:mem:0x10:4', 'break'], ['break:off', 'break:off', 'break'], ['until resume', 'resume', 'resume'], ['core:N', 'core:2', 'core'],
     ['card:out', 'card:out', 'card'], ['card:in', 'card:in', 'card'], ['card:out:2', 'card:out:2', 'card'], ['card:in:2', 'card:in:2', 'card'],
+    ['tilt:roll=R[,pitch=P]', 'tilt:roll=52', 'tilt'],
+    ['touch:X,Y[:MS]', 'touch:35,465', 'touch'], ['touch:X,Y-X2,Y2[:MS]', 'touch:1,2-3,4:500', 'touch'], ['touch:down:X,Y', 'touch:down:1,2', 'touch'], ['touch:move:X,Y', 'touch:move:1,2', 'touch'], ['touch:up:X,Y', 'touch:up:1,2', 'touch'],
+    ['scene:on', 'scene:on', 'scene'], ['scene:off', 'scene:off', 'scene'], ['scene:KEY=VALUE[,KEY=VALUE]', 'scene:preset=moving,ev=3', 'scene'], ['preset=moving', 'scene:preset=moving', 'scene'], ['ev=3', 'scene:ev=3', 'scene'],
+    ['shutter_s=1/125', 'scene:shutter_s=1/125', 'scene'], ['af_point=X/Y', 'scene:af_point=0.5/0.5', 'scene'], ['layer.0.speed=2', 'scene:layer.0.speed=2', 'scene'], ['photo=FILE.jpg', 'scene:photo=a.jpg', 'scene'],
+    ['subject=person', 'scene:subject=person', 'scene'], ['subject.depth_m=1.6', 'scene:subject=person,subject.depth_m=1.6', 'scene'], ['subject.at=X/Y', 'scene:subject=dog,subject.at=0.3/0.4', 'scene'], ['subject=none', 'scene:subject=none', 'scene'],
+    ['sound:tone=HZ[,level=DB]', 'sound:tone=1000,level=-12', 'sound'], ['sound:off', 'sound:off', 'sound'], ['level=off', 'sound:tone=1000,level=-12/off', 'sound'],
+    ['flash:on', 'flash:on', 'flash'], ['flash:off', 'flash:off', 'flash'], ['flash:KEY=VALUE[,KEY=VALUE]', 'flash:mode=manual,code=3', 'flash'],
+    ['mode=manual', 'flash:mode=manual', 'flash'], ['charge=camera', 'flash:charge=camera', 'flash'], ['ready=0', 'flash:ready=0', 'flash'], ['code=20', 'flash:code=20', 'flash'],
+    ['caps=ttl+manual', 'flash:caps=ttl+manual', 'flash'], ['manual_light=0', 'flash:manual_light=0', 'flash'], ['warning=1', 'flash:warning=1', 'flash'], ['closed=1', 'flash:closed=1', 'flash'], ['form=new', 'flash:form=new', 'flash'],
+    ['position:lat=DEG,lon=DEG', 'position:lat=35.5,lon=-139.25', 'position'], ['position:search', 'position:search', 'position'], ['position:off', 'position:off', 'position'], ['battery:PERCENT', 'battery:15', 'battery'],
+    ['heat:VALUE', 'heat:60:2', 'heat'], ['pack-temp:VALUE', 'pack-temp:raw=2600', 'heat'],
+    ['usb:plug', 'usb:plug', 'cable'], ['usb:unplug', 'usb:unplug', 'cable'], ['hdmi:plug', 'hdmi:plug', 'cable'], ['hdmi:plug:SINK', 'hdmi:plug:720p60', 'cable'], ['hdmi:unplug', 'hdmi:unplug', 'cable'],
+    ['usb:eject', 'usb:eject', 'usbhost'], ['usb:put:DOS/PATH=LOCAL', 'usb:put:OMKIT/A.BIN=a.bin', 'usbhost'], ['usb:mkdir:DOS/PATH', 'usb:mkdir:OMKIT', 'usbhost'],
+    ['usb:rm:DOS/PATH', 'usb:rm:A.TXT', 'usbhost'], ['usb:rmtree:DOS/PATH', 'usb:rmtree:OMKIT', 'usbhost'],
+    ['wifi:join[:IP]', 'wifi:join', 'wifi'], ['wifi:join[:IP]', 'wifi:join:192.168.0.12', 'wifi'], ['wifi:leave', 'wifi:leave', 'wifi'], ['wifi:get:/NAME.cgi?QUERY', 'wifi:get:/get_caminfo.cgi', 'wifi'],
+    ['wifi:post:/NAME.cgi?QUERY=FILE', 'wifi:post:/set_camprop.cgi?com=set&propname=expcomp=a.xml', 'wifi'], ['wifi:frame:FILE.jpg', 'wifi:frame:v.jpg', 'wifi'],
+    ...['pair', 'connect', 'half', 'full', 'up', 'movie', 'sleep', 'awake', 'wake', 'drop', 'key', 'key:wrong', 'go', 'wifi', 'remote'].map((x) => [`ble:${x}`, `ble:${x}`, 'ble']),
+    ['settings-save:FILE', 'settings-save:s.txt', 'settings-save'], ['settings-save:SECTION[,SECTION...]=FILE', 'settings-save:current,c1=s.txt', 'settings-save'], ['settings-load:FILE', 'settings-load:s.txt', 'settings-load'],
+    ['shot:hdmi:FILE.png', 'shot:hdmi:h.png', 'shot'], ['card:in:2:size=GIB', 'card:in:2:size=64', 'card'],
   ];
   const flat = head.replace(/\n\/\/ ?/g, ' ');       // the header's lines joined: a form may run over a line's end
   for (const [form, example, kind] of FORMS) {
@@ -245,6 +287,12 @@ async function e143({ ok }, { T, newCard, step, sameFile, hello }) {
   const pr = cli(['--model', 'E143', 'wait:500', 'switch:lever=0', 'power:off', 'restart', 'wait:500', 'restart', 'wait:100']);
   const [r1, r2] = pr.steps.filter((x) => x.token === 'restart');
   ok(pr.rc === 0 && r1?.carried?.lever === 0 && Number.isInteger(r1.carried.mode_dial) && r2?.carried === null, `E143 restart after power:off carries the controls, a second restart does not: ${JSON.stringify(r1?.carried)} ${JSON.stringify(r2?.carried)} | ${pr.last}`);
+  // the lever's own tokens end the camera's session as power:off does (until 2026-12-24 they failed after it, at the
+  // settle or the lever's up: 'no session (off)'), a restart carries the controls after them too; control: a key at the
+  // camera that is off still fails, naming it
+  const lv = cli(['--model', 'E143', 'wait:300', 'switch:power=0', 'restart', 'power', 's1']);
+  ok(lv.rc === 1 && ['switch:power=0', 'power'].every((x) => step(lv, x).ok === true && step(lv, x).phase === 'off') && Number.isInteger(step(lv, 'restart').carried?.mode_dial) &&
+    /^session\.mjs: FAILED at step 5 \(s1\): no session \(off\); 6 step\(s\) on E143; no poke$/.test(lv.last), `E143 switch:power=0 and power: rc ${lv.rc} ${JSON.stringify(step(lv, 'switch:power=0'))} ${JSON.stringify(step(lv, 'power'))} | ${lv.last}`);
   // control: a call over its budget is the step's failure
   const c = cli(['--model', 'E143', 'call:0x503c49ab:d0=24,limit=5', 'wait:100']);
   ok(c.rc === 1 && /FAILED at step 1 \(call:0x503c49ab:d0=24,limit=5\): call: CallLimit/.test(c.last) && c.steps.length === 2, `E143 control: CallLimit: rc ${c.rc} | ${c.last}`);
@@ -296,6 +344,81 @@ async function e143({ ok }, { T, newCard, step, sameFile, hello }) {
     `E143 input(): a harness token listed: ${JSON.stringify(set.record ?? set).slice(0, 160)} | ${JSON.stringify(ms.harness_inputs)}`);
   ok(rd.debug?.ok === true && over.debug?.ok === false && JSON.stringify(ms.calls) === '[{"step":2,"fn":"0x503c49ab","via":"input"}]' && ms.pokes.length === 0,
     `E143 input(): the call listed, the read and the failed call not: ${JSON.stringify(ms.calls)} ${JSON.stringify(ms.pokes)} | ${JSON.stringify(over.debug).slice(0, 160)}`);
+  await refusedFrames({ ok }, T, openSession);
+  await stopsAndCards({ ok }, T, openSession);
+}
+
+// What a session does at the edges of its steps: after a stop inside one and its resume, the resume's record has what the
+// step is read for at its end, and the stop's, printed before, is not changed; a break left armed does not keep close()
+// from saving the card and letting its file go, where the application's wait has it run on; usb:put's file is looked for
+// where the step runs, in --out; restart:card= holds the old card's file until its session has saved it
+async function stopsAndCards({ ok }, T, openSession) {
+  const { cardHolder } = await import('../host/card.mjs'), J = JSON.stringify;
+  const GET = '0x503c49ab', card = T('edge.omsd'), other = T('edge2.omsd'), printed = [], next = [];
+  const m = await openSession({ model: 'E143', card, out: T('edge'), atStop: () => next.shift() ?? null, onRecord: (r) => printed.push([r, J(r)]) });
+  m.step('wait:1500');
+  for (const token of ['card:out', 'card:in']) {
+    next.push('break:off', 'resume');
+    m.step(`break:${GET}`);
+    const r = m.step(token), stop = printed.findLast(([x]) => x.token === token);
+    ok(r.token === 'resume' && r.slot?.present === (token === 'card:in') && stop?.[0].stopped?.pc === GET && printed.every(([x, was]) => J(x) === was), `E143 ${token} stopped and resumed: ${J(r)} | ${stop?.[1].slice(0, 200)}`);
+  }
+  const p = m.player, close = p.close_session.bind(p);
+  let held = null;
+  p.close_session = () => { held = cardHolder(card, 0); close(); };
+  const re = m.step(`restart:card=${other}`);
+  ok(re.ok && held?.pid === process.pid && cardHolder(card, 0) === null && cardHolder(other, 0)?.pid === process.pid, `E143 restart:card=: the old card's file held at its session's end, then let go: ${J([held, cardHolder(card, 0), cardHolder(other, 0)])}`);
+  m.step('wait:1500');
+  // (the wait: made up, the application's tasks stand in their own queue's here)
+  m.step(`trace:${GET}`);
+  const hits = m.step('card:out').hit_counts?.[GET] ?? 0;
+  m.step('trace:off'); m.step(`break:${GET}`);
+  const app = m.player.app_wait, input = m.player.submit.bind(m.player);
+  let n = 0, sum = null, threw = null;
+  app.pending = () => (n < 3 ? { since_ns: 1, for_ns: n } : null);
+  m.player.submit = (inp) => { if (inp.type === 'token' && inp.token.startsWith('WAIT:') && n++ === 0) return input({ type: 'card', action: 'insert' }); return input(inp); };
+  try { sum = m.close(); } catch (e) { threw = `${e.name}: ${e.message}`; }
+  ok(hits > 0 && n === 3 && threw === null && sum?.ok && sum.traces.now.break.pcs[0] === GET && fs.existsSync(other) && cardHolder(other, 0) === null, `E143 close() with a break armed on what runs in it (${hits} times in a card:out): ${threw ?? J(sum).slice(0, 300)}, ${n} waits, the card's file ${fs.existsSync(other) ? 'there' : 'missing'}`);
+
+  const u = cli(['--model', 'E143', '--usb', 'storage', '--card', card, '--card-put', `TEST/HELLO.TXT=${T('hello.txt')}`, '--out', T('usb'), 'wait:500', 'card-get:TEST/HELLO.TXT=got-by-usb.txt', 'usb:plug', 'usb:put:A/B.TXT=got-by-usb.txt', 'usb:put:A/C.TXT=no-such-file.txt']);
+  const put = u.steps.find((x) => x.token === 'usb:put:A/B.TXT=got-by-usb.txt'), none = u.steps.at(-1);
+  ok(put?.ok && u.rc === 1 && none.token === 'usb:put:A/C.TXT=no-such-file.txt' && none.error === `usb:put:A/C.TXT=no-such-file.txt: cannot read ${T('usb', 'no-such-file.txt')} (ENOENT)`, `E143 usb:put of a file in --out: rc ${u.rc} ${J(put)} ${J(none)} ${u.err.slice(-300)}`);
+}
+
+// --frame-errors: a composite of the display that is refused (here by the test, in the session's frame()) is counted in
+// its step's record with its error, and in the summary, and a shot of the older frame is marked (report, the default);
+// under fail both steps fail. Controls: the same steps without a refusal carry no field of it, and a shot after the next
+// drawn frame is not marked
+async function refusedFrames({ ok }, T, openSession) {
+  const { PlayError } = await import('../src/lab/play.mjs');
+  const WHY = 'composite FIELD_MODE: ["the test\'s"]';
+  const fields = (r) => ['frames_refused', 'frame_error', 'stale'].filter((k) => k in r);
+  for (const policy of ['fail', 'report']) {
+    const m = await openSession({ model: 'E143', out: T(`refused-${policy}`), ...(policy === 'fail' ? { frameErrors: 'fail' } : {}) });     // report: the default
+    const clean = m.run(['wait:1500', 'info', 'shot:a.png']);
+    ok(m.first.ok && clean.length === 3 && [m.first, ...clean].every((x) => x.ok && !fields(x).length) && JSON.stringify(m.summary().frame_errors) === `{"policy":"${policy}","refused":0,"first":null,"stale_shots":[]}`,
+      `E143 --frame-errors ${policy}, no refusal: ${JSON.stringify(clean).slice(0, 300)} ${JSON.stringify(m.summary().frame_errors)}`);
+    const s = m.player.session;
+    if (!s) { ok(false, `E143 --frame-errors ${policy}: no session`); m.close(); continue; }
+    s.frame = () => { throw new PlayError(WHY); };
+    const r = m.step('info'), shot = m.step('shot:b.png');
+    ok(r.frames_refused >= 1 && r.frame_error === WHY && r.frame === clean[2].frame, `E143 --frame-errors ${policy}, the refused step: ${JSON.stringify(r)}`);
+    if (policy === 'fail') {
+      const sum = m.close();
+      ok(!r.ok && r.error.includes(`refused, the frame is an older one: ${WHY}; --frame-errors report only reports them`) && !shot.ok && !sum.ok && sum.failed.step === r.step && sum.frame_errors.refused === r.frames_refused,
+        `E143 a refused composite fails its step: ${JSON.stringify(r).slice(0, 300)} ${JSON.stringify(sum.failed)}`);
+      continue;
+    }
+    ok(r.ok && shot.ok && shot.stale === WHY && shot.sha16 === undefined && fs.readFileSync(T('refused-report', 'b.png')).equals(fs.readFileSync(T('refused-report', 'a.png'))), `E143 --frame-errors report, a shot of the older frame: ${JSON.stringify(shot)}`);
+    // a refusal the same step's next composite makes good: counted, its error said, and the frame a new one
+    delete s.frame;
+    let once = 1;
+    s.frame = function (...a) { if (once-- > 0) throw new PlayError(WHY); delete this.frame; return this.frame(...a); };
+    const t = m.step('info'), good = m.step('shot:c.png'), sum = m.close();
+    ok(t.ok && t.frames_refused === 1 && t.frame_error === WHY && t.frame !== r.frame && good.ok && !fields(good).length, `E143 --frame-errors report, one refusal inside a step: ${JSON.stringify(t)} ${JSON.stringify(good)}`);
+    ok(sum.ok && sum.frame_errors.refused === r.frames_refused + 1 && sum.frame_errors.first?.step === r.step && sum.frame_errors.first.error === WHY && JSON.stringify(sum.frame_errors.stale_shots) === JSON.stringify([{ step: shot.step, file: T('refused-report', 'b.png') }]),
+      `E143 --frame-errors report, the summary: ${JSON.stringify(sum.frame_errors)}`);
+  }
 }
 
 async function e147({ ok }, { T, newCard, step, sameFile, hello }) {
@@ -344,18 +467,25 @@ async function e147({ ok }, { T, newCard, step, sameFile, hello }) {
   // the same lab time divided into other waits ends in the same state: the waits go in the idle player's slices
   // (WAIT_SLICE_MS), so the application's start-up does not wait for a step's end (control, one WAIT input per wait:
   // 'wait:2000' ended at 4.755 s on the power-on screen with no frame, 'wait:1500 wait:500' at 4.757 s on the shooting
-  // screen, X 2026-11-14); and each wait ends within one slice of its lab time, the slices running toward its end
-  // (control, slices of a fixed 50 ms: E147's wait:1500 on the shooting screen after S1 took 1500 ms plus the slices'
-  // overruns, E143's 1634.8 ms, X 2026-11-14)
-  const end = (r) => { const x = r.steps.at(-1) ?? {}; return JSON.stringify([x.gui, x.frame !== null]); };
+  // screen, X 2026-11-14); and each wait ends within one slice of its lab time and the last input's rests, the slices
+  // running toward its end (control, slices of a fixed 50 ms: E147's wait:1500 on the shooting screen after S1 took
+  // 1500 ms plus the slices' overruns, E143's 1634.8 ms, X 2026-11-14). The last slice's own overrun is the input's end
+  // past its lab time:
+  // K-DISPVSYNC's rest through the DISPLAY task's vsync waits and the Player's frame at the TFT's boundary, up to three
+  // frames of 16.7 ms (LAST_INPUT_MS). On TAKE's native route (E143's default, E146's and E147's since 2026-12-05) the
+  // DISPLAY task draws every 50 ms (cmd 16) with S1 held; E147's last slice of 49 ms there ended 51.55 ms past the
+  // wait's end (a 31.9 ms rest and a 16.6 ms frame: X, docs/hle-gaps/4.1.md 4.1.41); on the stand-in route it drew
+  // every 200 ms (cmd 17) and the rest seldom fell at a slice's end
+  const LAST_INPUT_MS = 3 * 16.7;
+  const end = (r) => { const x = r.steps.at(-1) ?? {}; return JSON.stringify([x.gui, x.frame]); };
   const took = (r, i) => (r.steps[i].lab_ns - r.steps[i - 1].lab_ns) / 1e6;
-  const within = (r, i, ms) => took(r, i) >= ms && took(r, i) < ms + WAIT_SLICE_MS;
+  const within = (r, i, ms) => took(r, i) >= ms && took(r, i) < ms + WAIT_SLICE_MS + LAST_INPUT_MS;
   const w1 = cli(['--model', 'E147', 'wait:2000']), w2 = cli(['--model', 'E147', 'wait:1500', 'wait:500']);
   ok(w1.rc === 0 && w2.rc === 0 && end(w1) === end(w2) && w1.steps.at(-1)?.frame !== null && w1.steps.at(-1)?.gui !== 'SS_COMMON/ID_ST_POWER_ON'
     && within(w1, 1, 2000) && within(w2, 1, 1500) && within(w2, 2, 500),
     `E147 a wait divided otherwise: ${end(w1)} and ${end(w2)}, ${took(w1, 1)} ms; ${took(w2, 1)} + ${took(w2, 2)} ms | ${w1.last} | ${w2.last}`);
   const w3 = cli(['--model', 'E147', 'wait:1500', 's1', 'wait:1500']);
-  ok(w3.rc === 0 && w3.steps[3]?.gui === 'SS_COMMON/ID_ST_CA_REQ_DISP' && within(w3, 3, 1500), `E147 wait:1500 on the shooting screen within one slice of 1500 ms: ${took(w3, 3)} ms | ${w3.last}`);
+  ok(w3.rc === 0 && w3.steps[3]?.gui === 'SS_COMMON/ID_ST_CA_REQ_DISP' && within(w3, 3, 1500), `E147 wait:1500 on the shooting screen within one slice and the last input's rests of 1500 ms: ${took(w3, 3)} ms | ${w3.last}`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

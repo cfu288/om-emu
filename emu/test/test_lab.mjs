@@ -9,6 +9,8 @@ import * as P from '../src/lab/play.mjs';
 import { canonJson } from '../src/util/tracejson.mjs';
 import { replay, CALLS1_FORMAT } from '../scenarios/session_replay.mjs';
 import * as SR from '../scenarios/session_replay.mjs';
+import { TakeProbe } from '../src/lab/take.mjs';
+import { MvRec } from '../src/lab/mvrec.mjs';
 import { labEnv, loadBlock, loadNand } from '../checks/lib/env.mjs';
 import { bind, MISSING } from '../scenarios/bind.mjs';
 import * as PL from '../src/lab/player.mjs';
@@ -92,9 +94,10 @@ function replayBinding(image, eq) {
 }
 
 // PlaySession.trim bounds the harness logs of a long session (the browser player runs for hours). On a session at the
-// shooting screen: every array, Map or Set of the session, its lab, kernel, lab task and interrupt controller that
-// grows while the session idles must be one trim() cuts (trim_lists); and a trim that cuts the controller's log must
-// not lose the native deliveries presented after it (Kernel._native_seen indexes that log).
+// shooting screen: every array, Map or Set of the session, its lab, kernel, lab task and interrupt controller, and of
+// the lab's models they hold (four levels down), that grows while the session idles must be one trim() cuts
+// (trim_lists); and a trim that cuts the controller's log must not lose the native deliveries presented after it
+// (Kernel._native_seen indexes that log).
 export function trimTests() {
   const bad = [];
   let checks = 0;
@@ -104,15 +107,29 @@ export function trimTests() {
   try {
     const lab = s.lab, idle = (n) => { for (let i = 0; i < n; i++) { s.idle_slice(lab.lab_time() + 50000000); s.frame(); } };
     const owners = { session: s, lab, kernel: lab.kernel, lt: lab.lt, intc: lab.nk.intc };
-    const sizes = () => {
-      const m = new Map();
-      for (const [on, o] of Object.entries(owners)) {
-        if (o === null) continue;
-        for (const k of Object.keys(o)) { const v = o[k]; if (Array.isArray(v)) m.set(`${on}.${k}`, v.length); else if (v instanceof Map || v instanceof Set) m.set(`${on}.${k}`, v.size); }
+    // the owners' arrays, Maps and Sets, and those of the objects they hold, DEPTH levels down (the lab's models: the
+    // DISPLAY task, CPU 2, the native lens's MCU, the hot shoe, ...), by the path from the nearest owner; an array, Map
+    // or Set is not entered (its entries are records, not owners)
+    const DEPTH = 4;
+    const walk = () => {
+      const m = new Map(), at = new Map(), q = Object.entries(owners).filter(([, o]) => o !== null).map(([n, o]) => [o, n, 0]);
+      for (const [o] of q) at.set(o, null);
+      while (q.length) {
+        const [o, p, d] = q.shift();
+        at.set(o, p);
+        for (const k of Object.keys(o)) {
+          let v;
+          try { v = o[k]; } catch { continue; }
+          if (v === null || typeof v !== 'object' || ArrayBuffer.isView(v) || v instanceof ArrayBuffer) continue;
+          if (Array.isArray(v)) m.set(`${p}.${k}`, v.length);
+          else if (v instanceof Map || v instanceof Set) m.set(`${p}.${k}`, v.size);
+          else if (d < DEPTH && !at.has(v)) { at.set(v, null); q.push([v, `${p}.${k}`, d + 1]); }
+        }
       }
-      return m;
+      return { m, at };
     };
-    const name = (obj) => Object.entries(owners).find(([, o]) => o === obj)?.[0];
+    const sizes = () => walk().m;
+    const paths = walk().at, name = (obj) => paths.get(obj);
     const listed = new Set(s.trim_lists().map(([obj, n]) => `${name(obj)}.${n}`));
     idle(20);                  // past the start's one-off records (S-DISPQ's one idle request, from about 2 s on)
     const a = sizes();
@@ -120,10 +137,18 @@ export function trimTests() {
     checks++;
     // bounded caches, not logs: the call-frame analyses per function, the names of the opt-in assumptions in use; and
     // not the harness's: S-HEAP's blocks are the guest heap's, which grows by about 5 blocks a second on the idle
-    // shooting screen with either lens (the events S-TRAACK keeps, docs/hle-gaps.md 4.4.2) up to its area's end
+    // shooting screen with either lens (the events S-TRAACK keeps, docs/hle-gaps/4.4.md 4.4.2) up to its area's end
+    // (nor is cores.woken, a core's halt pcs an interrupt woke it at and it has not gone on from: at most one per halt)
     const bounded = new Set(['lab.frames', 'lab.assumptions_in_use', 'lab.heap_sizes', 'lab.heap_free']);
-    const grows = [...sizes()].filter(([k, n]) => n > (a.get(k) ?? 0) && !listed.has(k) && !bounded.has(k)).map(([k, n]) => `${k} ${a.get(k) ?? 0} -> ${n}`);
+    const grows = [...sizes()].filter(([k, n]) => n > (a.get(k) ?? 0) && !listed.has(k) && !bounded.has(k) && !/^session\.cpu2\.cores\.ctx\.\d\.woken$/.test(k)).map(([k, n]) => `${k} ${a.get(k) ?? 0} -> ${n}`);
     if (grows.length) bad.push(`trim: grows while idling and trim() does not cut it: ${grows.join(', ')}`);
+    // the walk's control: the DISPLAY task's messages (K-DISPTASK, the default where the lab has the task) grow while
+    // the session idles, two levels below the session, and are seen there
+    if (lab.display_task) {
+      checks++;
+      const k = 'lab.display_task.taken', n = sizes().get(k);
+      if (!(n > (a.get(k) ?? Infinity)) || !listed.has(k)) bad.push(`trim: the walk does not see ${k} grow (${a.get(k)} -> ${n}) or trim_lists does not list it`);
+    }
     const intc = lab.nk.intc;
     checks++;
     if (intc === null || intc.log.length <= 50) bad.push(`trim: the controller log has ${intc?.log.length} entries, the check needs more than 50`);
@@ -131,9 +156,43 @@ export function trimTests() {
       idle(3);                                     // presentations nobody has read through kernel.delivered yet
       const unread = intc.sync().slice(lab.kernel._native_seen).slice(-50);
       s.trim(50);
-      const got = lab.kernel.delivered.slice(-unread.length);
+      // (from the array itself: kernel.delivered reads the log, and sets the index right, whatever the trim left there)
+      const cut = intc.log.length, had = lab.kernel._delivered.length, got = lab.kernel._delivered.slice(-unread.length);
       checks++;
       if (!unread.length || JSON.stringify(got) !== JSON.stringify(unread)) bad.push(`trim: the ${unread.length} native presentations unread at the trim are not the last deliveries after it (${JSON.stringify(got.slice(-8))} != ${JSON.stringify(unread.slice(-8))})`);
+      idle(3);                                     // presentations after the cut, before anybody reads
+      const fresh = intc.sync().slice(cut), all = lab.kernel.delivered;
+      checks++;
+      if (!fresh.length || all.length - had !== fresh.length || JSON.stringify(all.slice(-fresh.length)) !== JSON.stringify(fresh)) bad.push(`trim: ${fresh.length} native presentations after the cut, kernel.delivered grew by ${all.length - had} or ends in others`);
+    }
+    // the records of the native cores, of MDET's requests and of TAKE's, which grow with what the camera does and not
+    // while it idles
+    // (this session has no camapp: one with these two in its place)
+    const cam = { log: [], mdet: { requests: [] }, take: { requests: [] } }, all = Object.create(s, { camapp: { value: cam } });
+    for (const [k, o, names] of [['cpu3', s.cpu3, ['started', 'posts', 'df_turns', 'display_msgs']], ['cpu1', s.cpu1, ['started', 'posts']], ['camapp.mdet', cam.mdet, ['requests']], ['camapp.take', cam.take, ['requests']]]) {
+      for (const n of names) {
+        checks++;
+        if (!Array.isArray(o[n]) || !all.trim_lists().some(([obj, x]) => obj === o && x === n)) bad.push(`trim: trim_lists does not have ${k}.${n}`);
+      }
+      if (!names.includes('posts')) continue;
+      checks++;
+      const total = o.status().posts, held = o.posts;
+      o.posts = [...held, ...Array(60).fill({})];
+      s.trim(50);
+      if (o.posts.length !== 50 || o.status().posts !== total || total < held.length) bad.push(`trim: ${k}'s posts: ${o.posts.length} kept, the status says ${o.status().posts} of ${total}`);
+    }
+    {
+      // MVR_MAIN's last command of TAKE's outlives the list of the requests (mvrec.mjs last_command)
+      const eq = (label, got, want) => { checks++; if (got !== want) bad.push(`trim: ${label}: ${got}, not ${want}`); };
+      const take = Object.assign(Object.create(TakeProbe.prototype), { requests: [], last_sent: new Map(), log: [] }), Q = 0x2001;
+      const last = () => MvRec.prototype.last_command.call({ take, queues: { commands: Q } });
+      const send = (command, queue = Q, answer = 'native') => take.record({ task: 'TAKE_MOV', queue, name: 'a queue', command, parameter: 0, from: 0, answer });
+      eq('no command of the recorder yet', last(), null);
+      send(16); send(26); send(16); send(18); send(3, 0x2002);
+      take.requests.splice(0);
+      eq('the recorder\'s last command after a trim, not the words\' (18)', last(), 16);
+      send(17, Q, 'S-TAKEREQ');
+      eq('and none where the lab answered it', last(), null);
     }
   } finally { s.close(); }
   return { checks, bad };

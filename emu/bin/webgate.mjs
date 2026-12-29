@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Gates B5-B7 of the browser player in headless Chrome, driven over the DevTools protocol with node's built-in
-// WebSocket (no npm packages), and B2's runner half in node. On the lab model only (src/fw/model.mjs LAB_MODEL, E143):
+// WebSocket (host/chrome.mjs, no npm packages), and B2's runner half in node. On the lab model only (src/fw/model.mjs LAB_MODEL, E143):
 // the scenario inputs it replays were recorded on E143, and the pages it opens take the default model.
-//   node emu/bin/webgate.mjs [--bin FILE] [--chrome PATH] [--calls DIR] [--png DIR] [--rounds N] [--skip-page] [--quick | --page-only] [--keep]
+//   node emu/bin/webgate.mjs [--bin FILE] [--other-bin FILE] [--chrome PATH] [--calls DIR] [--png DIR] [--rounds N] [--skip-page] [--quick | --page-only] [--keep]
 // --quick: only node's and the Worker's shoot-tft from the file (the negative controls' short run); --page-only: only
 // B6 and B7 (with node's run of the page's inputs).
 // --bin: the firmware .BIN (default $OM_BIN, else $OM_FW_DIR/<the model's .BIN>); missing: exit 2.
@@ -10,18 +10,19 @@
 // --calls: the directory of the replayed scenarios' inputs (default emu/scenarios/calls; osd's are generated when it
 // holds none, bin/run.mjs osdDoc).
 // --png: where the page's screenshots go (shooting screen, menu, Super Control Panel); default emu/out/web/png.
-// --rounds N: timing rounds of Chrome against node, alternating (default 1).
+// --rounds N: timing rounds of Chrome against node, alternating (default 1); not with --quick or --page-only, nor
+// --page-only with --skip-page.
 // What runs:
 // - node (B2): web/runner.mjs with the pure sha256 (src/util/sha256.mjs) on the blocks unpacked from the .BIN by
 //   src/fw/olyfw.mjs (the resource block cut to its prefix; the NAND extract the Worker keeps, src/fw/labfw.mjs
 //   labNand, as the play sessions' env.nand): stage0, shoot-tft, shoot-tft in 1 M slices, play-perf
-//   from its inputs and the play workload without them (its digest must be 13fa8f7471592f8a); traces to
+//   from its inputs and the play workload without them (its digest must be session_replay.mjs WORKLOAD_DIGEST); traces to
 //   out/web/node/, compared by bin/run.mjs's comparator with the same scenarios run by bin/run.mjs in this process (the
 //   lab path the node tools take: node's crypto, the image and resource block files).
 // - Chrome (B5): the same jobs in web/worker.mjs (web/gate.html), first with the .BIN handed to the file input
 //   (DOM.setFileInputFiles) on a fresh profile (the unpack path; the first job fills the OPFS cache), then from the
 //   OPFS cache; every trace must be byte-identical to node's, and identical to bin/run.mjs's.
-// - Chrome (B6): web/index.html?idle=off&nvram=0 (a blank camera, as node's Player) with the .BIN through its file
+// - Chrome (B6): web/index.html?idle=off&nvram=0&card=0 (a blank camera, as node's Player) with the .BIN through its file
 //   input: four keys (Input.dispatchKeyEvent), one
 //   touch (Input.dispatchMouseEvent), two quick PageUps and the mode dial's arrows and its P position clicked at their
 //   centres (the dial must show each position's name), as test/test_web.mjs PAGE_B6_INPUTS lists them (the page
@@ -42,10 +43,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { spawn, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash } from '../src/util/sha256.mjs';
 import { labFirmware, labNand } from '../src/fw/labfw.mjs';
-import { extractSource, decodeExtract } from '../src/fw/nand.mjs';
+import { extractSource, decodeExtract, nandSource } from '../src/fw/nand.mjs';
 import { MODEL, MODEL_INFO, LAB_MODEL, ON_LAB_MODEL } from '../src/fw/model.mjs';
 import { runScenario, playWorkload } from '../web/runner.mjs';
 import { rgbaOf } from '../web/frame.mjs';
@@ -59,13 +60,26 @@ import { PAGE_B6_INPUTS } from '../test/test_web.mjs';
 import { firstDivergence, runScenarios, osdDoc, loadImage, loadBlock, CALLS_DIR } from './run.mjs';
 import { dump as dumpTrace } from '../src/trace/tracer.mjs';
 import { createHash as nodeHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { asTracer } from '../checks/lib/tracecmp.mjs';
+import { defaultChrome, CHROME_PATHS, startChrome, openPage as openTarget, KEEP_SENT } from '../host/chrome.mjs';
+import { parseArgs } from '../checks/lib/args.mjs';
+import { exitFor } from '../checks/lib/env.mjs';
 
-const EMU = path.resolve(new URL('..', import.meta.url).pathname);
-const REPO = path.dirname(EMU);
+const EMU = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const STAGE0 = ['kernel-1', 'kernel-5b', 'kernel-5c', 'kernel-6', 'kernel-7', 'kernel-7b', 'osd'];
 const argv = process.argv.slice(2);
-const opt = (k, d = null) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
+let args;
+try {
+  args = parseArgs('webgate.mjs', argv, [{ opt: '--bin', type: 'path', metavar: 'FILE' }, { opt: '--other-bin', type: 'path', metavar: 'FILE' },
+    { opt: '--chrome', type: 'path', metavar: 'PATH' }, { opt: '--calls', type: 'path', metavar: 'DIR' }, { opt: '--png', type: 'path', metavar: 'DIR' },
+    { opt: '--rounds', type: 'int', metavar: 'N' }, { opt: '--skip-page', type: 'flag' }, { opt: '--quick', type: 'flag' }, { opt: '--page-only', type: 'flag' },
+    { opt: '--keep', type: 'flag' }]);
+  // the options that would leave nothing to run, or a round without its job or its firmware
+  if (args.page_only && (args.quick || args.skip_page)) args.error('--page-only goes with neither --quick nor --skip-page');
+  if (args.rounds > 1 && (args.quick || args.page_only)) args.error('--rounds goes with neither --quick nor --page-only');
+} catch (e) { process.exit(exitFor('webgate.mjs', e)); }
+const opt = (k, d = null) => args[k.slice(2).replaceAll('-', '_')] ?? d;
 // absolute: Chrome's DOM.setFileInputFiles does not resolve a relative path against the gate's directory (seen on macOS:
 // the page then finds no OE block in the file)
 const absolute = (p) => (p ? path.resolve(p) : null);
@@ -73,13 +87,10 @@ const BIN = absolute(opt('--bin', process.env.OM_BIN || (process.env.OM_FW_DIR ?
 const REF = path.resolve(opt('--calls', CALLS_DIR));
 const OUT = path.join(EMU, 'out/web');
 const PNG = path.resolve(opt('--png', path.join(OUT, 'png')));
-const ROUNDS = Number(opt('--rounds', '1'));
-const QUICK = argv.includes('--quick'), PAGE_ONLY = argv.includes('--page-only');
+const ROUNDS = opt('--rounds', 1);
+const QUICK = args.quick ?? false, PAGE_ONLY = args.page_only ?? false;
 const TMP_ROOT = path.join(os.homedir(), '.cache/om-emu-tmp');     // Chrome's profile: a webgate-* directory of its own
-// the usual places of Chrome and Chromium on Linux and macOS
-const CHROME_PATHS = ['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium'];
-const CHROME = opt('--chrome', CHROME_PATHS.find((p) => fs.existsSync(p)) ?? null);
+const CHROME = opt('--chrome', defaultChrome());   // the usual places of Chrome and Chromium on Linux and macOS
 const load = () => os.loadavg()[0].toFixed(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const problems = [];
@@ -122,9 +133,9 @@ const r = fileReader(BIN);
 const fw = await labFirmware(r.read, r.size, createHash);
 // the NAND extract the Worker keeps (src/fw/labfw.mjs labNand): the play sessions' resource tables read from it, as
 // in the Worker
-const extract = await labNand(r.read, fw.blocks, createHash, fw.res_load);
+const extract = await labNand(r.read, fw.blocks, createHash, fw.res_load, fw.rom);
 r.close();
-const rom = fw.rom, prefix = fw.res, nand = extract ? { nand: extractSource(decodeExtract(extract.bytes)) } : {};
+const rom = fw.rom, prefix = fw.res, nand = { ...(extract ? { nand: extractSource(decodeExtract(extract.bytes)) } : {}), romTail: fw.rom_tail };
 log(`firmware ${BIN}: rom ${rom.length} bytes, resource prefix ${prefix.length} of ${fw.res_full}, both ${MODEL}'s; load ${load()}`);
 
 // ---- node (B2, and B5's other side)
@@ -156,7 +167,7 @@ if (!PAGE_ONLY) {
 }
 
 // ---- the static server: emu/ (not out/), and the calls files of --calls on a test-only route for 127.0.0.1
-const TYPES = { '.mjs': 'text/javascript', '.js': 'text/javascript', '.html': 'text/html; charset=utf-8', '.json': 'application/json' };
+const TYPES = { '.mjs': 'text/javascript', '.js': 'text/javascript', '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json' };
 const served = [];
 const server = http.createServer((q, s) => {
   const url = new URL(q.url, 'http://x');
@@ -188,39 +199,12 @@ const ORIGIN = `http://127.0.0.1:${server.address().port}`;
 // ---- Chrome
 const TMP = fs.mkdtempSync(path.join(TMP_ROOT, 'webgate-')), PROF = path.join(TMP, 'chrome');
 fs.mkdirSync(PROF);
-const chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${PROF}`, '--no-first-run', '--no-default-browser-check',
-  '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--window-size=1400,1300', 'about:blank'],
-{ detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
-let chromeErr = '';
-chrome.stderr.on('data', (d) => { chromeErr = (chromeErr + d).slice(-20000); });
-let closed = false;
-const cleanup = () => {
-  if (closed) return;
-  closed = true;
-  try { process.kill(-chrome.pid, 'SIGKILL'); } catch { /* gone */ }
+// Chrome (host/chrome.mjs) in its own process group, killed with the server stopped and the profile removed however
+// the gate ends (tried again where one of its processes, not gone yet, still writes there: ENOTEMPTY)
+const { chrome, send, listeners, ws, cleanup } = await startChrome({ chrome: CHROME, prof: PROF, name: 'webgate', onCleanup: () => {
   server.close();
-  if (!argv.includes('--keep')) fs.rmSync(TMP, { recursive: true, force: true });
-};
-// Chrome runs in its own process group (detached), which a signal to the gate does not reach: every way the gate
-// ends kills it. Node exits on SIGTERM and SIGHUP without 'exit' unless they are handled.
-process.on('exit', cleanup);
-for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) process.on(sig, () => { cleanup(); process.exit(code); });
-let wsUrl = null;
-for (let i = 0; i < 400 && !wsUrl; i++) {
-  try { const [p, w] = fs.readFileSync(path.join(PROF, 'DevToolsActivePort'), 'utf8').split('\n'); if (w) wsUrl = `ws://127.0.0.1:${p}${w}`; } catch { /* not yet */ }
-  if (!wsUrl) await sleep(50);
-}
-if (!wsUrl) { console.error(`webgate: Chrome did not start: ${chromeErr.slice(0, 2000)}`); process.exit(2); }
-const ws = new WebSocket(wsUrl);
-await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
-let msgId = 0;
-const pending = new Map(), listeners = new Set();
-ws.onmessage = (m) => {
-  const msg = JSON.parse(m.data);
-  if (msg.id && pending.has(msg.id)) { const { res, rej } = pending.get(msg.id); pending.delete(msg.id); msg.error ? rej(new Error(JSON.stringify(msg.error))) : res(msg.result); }
-  else for (const l of listeners) l(msg);
-};
-const send = (method, params = {}, sessionId) => new Promise((res, rej) => { const i = ++msgId; pending.set(i, { res, rej }); ws.send(JSON.stringify({ id: i, method, params, ...(sessionId ? { sessionId } : {}) })); });
+  if (!argv.includes('--keep')) fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+} });
 const version = await send('Browser.getVersion');
 log(`Chrome ${version.product}, origin ${ORIGIN}`);
 
@@ -255,43 +239,18 @@ async function sampled(fn) {
   try { const value = await fn(); return { value, peak }; } finally { clearInterval(t); }
 }
 
-// A page target with its Workers auto-attached; every network request recorded (B7), console errors kept. ready: an
-// expression that holds once the page can be driven, awaited after the load event (the player page's module goes on
-// past it: its top-level await of the model import delays the file input's listener and window.__playPage).
-const requests = [], consoleLines = [];
+// A page target with its Workers auto-attached; every network request recorded (B7), console errors kept, and
+// what the page and its Workers threw and nothing caught (a failure at the end). ready: an expression that holds once the
+// page can be driven, awaited after the load event (the player page's module goes on past it: its top-level await of the
+// model import delays the file input's listener and window.__playPage).
+const requests = [], consoleLines = [], opened = [];
 async function openPage(url, ready = null) {
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  const S = (m, p) => send(m, p, sessionId);
-  const sessions = new Set([sessionId]);
-  const onMsg = async (m) => {
-    if (m.method === 'Target.attachedToTarget' && sessions.has(m.sessionId)) {
-      const ws2 = m.params.sessionId;
-      sessions.add(ws2);
-      try {
-        await send('Network.enable', {}, ws2);
-        await send('Runtime.enable', {}, ws2);
-        await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, ws2);
-      } finally { await send('Runtime.runIfWaitingForDebugger', {}, ws2).catch(() => {}); }
-    }
-    if (!sessions.has(m.sessionId)) return;
-    if (m.method === 'Network.requestWillBeSent') requests.push({ url: m.params.request.url, method: m.params.request.method, post: !!m.params.request.hasPostData, target: m.sessionId === sessionId ? 'page' : 'worker' });
-    if (m.method === 'Runtime.exceptionThrown') consoleLines.push('EXCEPTION ' + JSON.stringify(m.params.exceptionDetails).slice(0, 800));
+  const onEvent = (m, fromPage) => {
+    if (m.method === 'Network.requestWillBeSent') requests.push({ url: m.params.request.url, method: m.params.request.method, post: !!m.params.request.hasPostData, target: fromPage ? 'page' : 'worker' });
     if (m.method === 'Runtime.consoleAPICalled' && ['error', 'warning'].includes(m.params.type)) consoleLines.push(`${m.params.type} ${m.params.args.map((a) => a.value ?? a.description).join(' ').slice(0, 800)}`);
   };
-  listeners.add(onMsg);
-  await S('Network.enable');
-  await S('Runtime.enable');
-  await S('Page.enable');
-  await S('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-  const loaded = new Promise((res) => { const l = (m) => { if (m.method === 'Page.loadEventFired' && m.sessionId === sessionId) { listeners.delete(l); res(); } }; listeners.add(l); });
-  await S('Page.navigate', { url });
-  await loaded;
-  const ev = async (expr, timeout = 600000) => {
-    const x = await S('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true, timeout });
-    if (x.exceptionDetails) throw new Error(`evaluate ${expr.slice(0, 80)}: ${JSON.stringify(x.exceptionDetails).slice(0, 1500)}`);
-    return x.result.value;
-  };
+  const { S, ev, detach, close: closeTarget, sessionId, thrown } = await openTarget({ send, listeners }, url, { onEvent, waitLoad: true });
+  opened.push({ url, thrown });
   if (ready !== null) {
     const end = performance.now() + 60000;
     while (!await ev(ready)) {
@@ -306,12 +265,11 @@ async function openPage(url, ready = null) {
   };
   // an evaluate that gives up after ms (a page whose main thread never yields does not answer at all): null then
   const evWithin = (expr, ms) => Promise.race([ev(expr, ms), sleep(ms).then(() => null)]);
-  const close = async () => { listeners.delete(onMsg); await send('Target.closeTarget', { targetId }); };
+  const close = async () => { detach(); await closeTarget(); };
   return { S, ev, evWithin, setFile, close, sessionId };
 }
 
 // ---- B5: the runner in the Worker, from the file (fresh profile), then from the OPFS cache
-const chromeRes = {};
 for (const [round, useFile] of PAGE_ONLY ? [] : QUICK ? [['file', true]] : [['file', true], ['cache', false]]) {
   const page = await openPage(`${ORIGIN}/web/gate.html`);
   if (useFile) await page.setFile('#fwfile');
@@ -322,7 +280,6 @@ for (const [round, useFile] of PAGE_ONLY ? [] : QUICK ? [['file', true]] : [['fi
     let res;
     try { res = await sampled(() => page.ev(`gateRun(${JSON.stringify(job)})`)); } catch (e) { fail(`B5 ${round} ${j.key}: ${e.message.slice(0, 1500)}`); continue; }
     const m = res.value, wall = Math.round(performance.now() - t0);
-    chromeRes[`${round}:${j.key}`] = { ...m, wall, load: l0, rss: res.peak };
     let verdict = '';
     if (j.key === 'lz4') verdict = `LZ4 decode of the two blobs ${m.out.ms} ms (${m.out.sizes.join(', ')} bytes)`;
     else if (j.name === 'play-perf-workload') {
@@ -358,9 +315,10 @@ for (let k = 1; k < ROUNDS; k++) {
 // ---- B6: the page
 function nodeSession(sent) {
   // node's run of the inputs the page sent, one at a time, as the Worker took them (idle off), and every frame's RGBA
-  const a = { ...PLAYER_PARSER, no_browser: true, out: '<out>', no_wait_on_error: false, idle: 'off' };
+  const a = { ...PLAYER_PARSER, no_browser: true, out: '<out>', no_wait_on_error: false, idle: 'off', dml: 'auto' };        // (auto: the page's, with the .BIN)
   const rgbaSha = new Map();
-  const pl = new Player(a, { rom, resBlock: prefix, ...nand, createHash, wallClock: () => performance.now() / 1000,
+  const large = (addr, n) => { const f = fileReader(BIN); try { return nandSource(f.read, fw.blocks).read(addr, n); } finally { f.close(); } };
+  const pl = new Player(a, { rom, resBlock: prefix, ...nand, nand: { ...nand.nand, large }, createHash, wallClock: () => performance.now() / 1000,
     onFrame: (w, h, raw, meta) => { rgbaSha.set(meta.sha16, createHash('sha256').update(rgbaOf(w, h, raw)).digest('hex').slice(0, 16)); } });
   const api = new PlayApi(pl, { tables: Tables.of(rom), frameRgba: rgbaOf });
   try { pl.open_session(); } catch (e) { if (!(e instanceof LabError)) throw e; pl.set_phase('error', pl.describe(e)); }
@@ -375,7 +333,8 @@ function nodeSession(sent) {
 const PAGE_READY = '!!window.__playPage';         // web/index.html sets it last, after its listeners
 const unwall = (entries) => JSON.stringify(entries.map((e) => { const x = { ...e }; if (x.record) { x.record = { ...x.record }; delete x.record.seconds; } return x; }));
 if (!argv.includes('--skip-page') && !QUICK) {
-  const page = await openPage(`${ORIGIN}/web/index.html?idle=off&nvram=0`, PAGE_READY);
+  const page = await openPage(`${ORIGIN}/web/index.html?idle=off&nvram=0&card=0`, PAGE_READY);
+  await page.ev(KEEP_SENT);
   const t0 = performance.now();
   await page.setFile('#fwfile');
   const settled = `(() => { const p = window.__playPage, s = p.status, d = p.drawn; return !!(s && d && s.phase === 'running' && s.queue === 0 && d.seq === s.frame_seq); })()`;
@@ -383,7 +342,7 @@ if (!argv.includes('--skip-page') && !QUICK) {
   if (!await until(settled)) fail('B6: the page did not reach a running session with its first frame drawn');
   log(`page (idle off): session up with its first frame ${Math.round(performance.now() - t0)} ms after the file was set (load ${load()})`);
   const shot = async (name) => { const { data } = await page.S('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(PNG, `${name}.png`), Buffer.from(data, 'base64')); };
-  const state = () => page.ev(`(() => { const p = window.__playPage, s = p.status; return { drawn: p.drawn, canvas: p.canvasSha16(), frame_seq: s.frame_seq, gui: s.gui, gui_name: s.gui_name, last: s.last && s.last.input, error: s.input_error, results: window.__player.frame && window.__player.frame.rgba_sha16 }; })()`);
+  const state = () => page.ev(`(() => { const p = window.__playPage, s = p.status; return { drawn: p.drawn, canvas: p.canvasSha16(), frame_seq: s.frame_seq, gui: s.gui, gui_name: s.gui_name, last: s.last && s.last.input, error: s.input_error, sent_rgba: window.__player.frame?.seq === p.drawn.seq ? window.__player.frame.rgba_sha : null }; })()`);
   const checks = [];
   checks.push({ what: 'power on', ...(await state()) });
   await shot('page-shooting');
@@ -477,6 +436,7 @@ if (!argv.includes('--skip-page') && !QUICK) {
     c.node_rgba = want ?? null;
     if (!want) fail(`B6 ${c.what}: node published no composite ${c.drawn?.sha16}`);
     else if (want !== c.canvas) fail(`B6 ${c.what}: the canvas ${c.canvas} != node's RGBA ${want} of composite ${c.drawn.sha16}`);
+    if (c.sent_rgba !== c.canvas) fail(`B6 ${c.what}: the canvas ${c.canvas} != the RGBA the Worker sent, ${c.sent_rgba}`);
   }
   for (const c of checks) log(`page ${c.what}: frame ${c.drawn?.seq} ${c.drawn?.sha16} GUI ${c.gui} ${c.gui_name}; canvas ${c.canvas} ${c.canvas === c.node_rgba ? '==' : '!='} node ${c.node_rgba}`);
   log(`page session log: ${pageLog.inputs.length} entries, ${logSame ? 'equal to' : 'DIFFERENT from'} node's run of the ${sent.length} inputs the page sent`);
@@ -487,7 +447,7 @@ if (!argv.includes('--skip-page') && !QUICK) {
   await page.close();
 
   // the paced page (idle wall) from the OPFS cache: the real-time ratio over 10 lab seconds
-  const paced = await openPage(`${ORIGIN}/web/index.html?cache=1&nvram=0`, PAGE_READY);
+  const paced = await openPage(`${ORIGIN}/web/index.html?cache=1&nvram=0&card=0`, PAGE_READY);
   const res = await sampled(async () => {
     const until2 = async (expr, ms) => { const end = performance.now() + ms; while (performance.now() < end) { const v = await paced.ev(expr); if (v) return v; await sleep(100); } return null; };
     const first = await until2(`(() => { const s = window.__playPage.status; return s && s.phase === 'running' && s.lab_ns != null ? { lab: s.lab_ns, t: performance.timeOrigin + performance.now() } : null; })()`, 120000);
@@ -507,7 +467,7 @@ if (!argv.includes('--skip-page') && !QUICK) {
   // before the start: the query follows it): the WINDOWS token (no zlib in the Worker) answered as a refused input with
   // the session running on, then STORE and INTC answered with their records; then Quit: the page must keep answering
   // (its poll loops end).
-  const life = await openPage(`${ORIGIN}/web/index.html?idle=off&debug_api=1&nvram=0`, PAGE_READY);
+  const life = await openPage(`${ORIGIN}/web/index.html?idle=off&debug_api=1&nvram=0&card=0`, PAGE_READY);
   const until3 = async (expr, ms = 120000) => { const end = performance.now() + ms; while (performance.now() < end) { const v = await life.ev(expr); if (v) return v; await sleep(100); } return null; };
   const offered = `(() => { const t = document.getElementById('fwstatus').textContent; return !document.getElementById('fwfile').disabled && t.startsWith('could not start') ? t : null; })()`;
   const junk = path.join(OUT, 'junk.BIN');
@@ -586,6 +546,7 @@ const foreign = requests.filter((q) => !q.url.startsWith(ORIGIN + '/') || q.meth
 log(`network (B7): ${requests.length} requests (${requests.filter((q) => q.target === 'worker').length} from Workers), ${foreign.length} not a body-less GET to ${ORIGIN}; server saw ${served.length} requests, methods ${[...new Set(served.map((x) => x[0]))].join(',')}`);
 for (const q of foreign) fail(`B7: ${q.method} ${q.url}${q.post ? ' with a body' : ''} (${q.target})`);
 if (served.some((x) => x[0] !== 'GET')) fail('B7: the server saw a request other than GET');
+for (const { url, thrown } of opened) for (const t of thrown) fail(`exception, ${url.slice(ORIGIN.length)}: ${t}`);
 if (consoleLines.length) log(`console: ${consoleLines.slice(0, 10).join('\n  ')}`);
 ws.close();
 cleanup();

@@ -1,6 +1,6 @@
 > Status (2026-11-16): the E-PM2's (E101 v1.6) firmware boots from its reset vector in the boot lab on both cores, to
 > the camera application, its menus, playback, the card and the update path (X: section 7). Not modelled: live view,
-> the picture, capture, the mechanism, timing. The boot lab is `emu/src/boot/`; its tool `emu/bin/boot.mjs`.
+> the picture, capture, the mechanism, timing. The boot lab is `emu/src/boot/`; its tool `emu/bin/e101boot.mjs`.
 
 # E-PM2 (E101): the firmware from its reset vector
 
@@ -138,7 +138,7 @@ Observers (the pc left alone): the boot marks `0x7e426511`, the error log `0x7e4
 
 ## 7. Runs
 
-All with `node emu/bin/boot.mjs` (X, 2026-11-16, the stock `.BIN`):
+All with `node emu/bin/e101boot.mjs` (X, 2026-11-16, the stock `.BIN`):
 
 | Command | Result |
 |---|---|
@@ -147,7 +147,7 @@ All with `node emu/bin/boot.mjs` (X, 2026-11-16, the stock `.BIN`):
 | `play OUTDIR key:MENU ...` with a kept state | the menus in English, the Custom Menu, INFO's screens, playback; a card mounted, listed and written |
 | `crawl OUTDIR top key:MENU` | the menu tree, one PNG per cursor position |
 
-`emu/test/test_boot.mjs` checks the start and the update path (`bin/test.mjs`) and the boot lab's units (`bin/test-pure.mjs`).
+`emu/test/test_e101boot.mjs` checks the start and the update path (`bin/test.mjs`) and the boot lab's units (`bin/test-pure.mjs`).
 The same outputs, PNG bytes included, as the drivers this replaces (the earlier out-of-tree port of epm2-tools) on
 these runs and on a patched build (X).
 

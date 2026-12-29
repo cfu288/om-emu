@@ -39,10 +39,10 @@ replay, a camera).
    contradicted (section 1). Their addresses can be used as leads with a quick check each.
 2. **What om-emu lacks.** For the E118 family's board port they supply the inter-CPU doorbell block, its IRQ and the
    kernel kick (verified here: 4 of the 18 unknown board facts), the meaning of the head's one copy from outside the
-   `.BIN` (the persistent-parameter flash), and a boot order to aim at; they say nothing about the VSC, the OSD
-   engine, the timer or the SCPU, which is most of what blocks the import. Their container decoding matches
-   `olyfw.mjs` and adds one check we lack (head and tail agree). Their colour, settings, Wi-Fi and USB maps have no
-   counterpart in om-emu.
+   `.BIN` (the persistent-parameter flash), and a boot order to aim at; they say nothing about the VSC, the OSD engine,
+   the timer or the SCPU, which is most of what blocks the import. Their container decoding matches `olyfw.mjs` and
+   added one check we lacked (head and tail agree; ours since 2026-12-23). Their colour, settings, Wi-Fi and USB maps
+   have no counterpart in om-emu.
 3. **HSL on the OM-1.** E143 holds the identical 3,028-byte COLOR table and a COLOR builder call of the same shape
    (`0x504f4cfa`), and its Color Creator 2 settings are saturation-only, as stock PEN-F. The structures for an
    HSL-style unlock are there; porting their design is weeks of mapping, and the lab cannot yet run the builder in a
@@ -93,7 +93,7 @@ controller initialisation, stopping at a read of `0x9b000000` at `0x602a6500` (t
 
 - **Doorbells and kick (D, rows 10-11).** `ipi_set` = bank `+0x308`, `ipi_clear` = `+0x30c`, `kick` = `+0x310`,
   `irq_ipi` = 120, per bank `0x99200000` / `0x99300000` / `0x99b00000` for CPU 0 / 1 / 2. It is the block E144 has at
-  `+0x408..+0x414` and E143 at `+0x808..` (`docs/hle-gaps.md` 4.6: kick `+0x810`), one step lower on this
+  `+0x408..+0x414` and E143 at `+0x808..` (`docs/hle-gaps/4.6.md` 4.6: kick `+0x810`), one step lower on this
   generation. `ctl`: `+0x314` is written at `0x6006ad66` and `0x601a8ac4`, its role is ?. `presented`: ?. The board
   comment "none of +0x408..+0x414: no IPI set/clear, kick or control register" was right about those offsets; the
   registers are at `+0x308..`.
@@ -105,7 +105,7 @@ controller initialisation, stopping at a read of `0x9b000000` at `0x602a6500` (t
   already makes for E143's store.
 - **Sections (D, row 6).** All eight sections are in place, so a flat image at `0x60021020` already holds them; the
   loader (USTART1's request at `0x601a72f0`, carried to CPU 1, read at `0x600421e1` / `0x600720e1`) needs only its
-  completion, the shortcut `docs/hle-gaps.md` 4.6 describes for E143's overlay loader.
+  completion, the shortcut `docs/hle-gaps/4.6.md` 4.6 describes for E143's overlay loader.
 - **Other boundaries their replay had to model** (their C, not checked here): three NAND bad-block table copies of
   8 KiB at `0x47ec0000`, `0x47ee0000`, `0x47f00000` (read at `0x60021c4f`); the ADC block `0x98c00000` (completion
   `+0x14`, channel 6 `+0x54`, channel 7 `+0x58`, IRQ 114); the input controller's level, event and wake words
@@ -124,17 +124,18 @@ and a target boot order (USTART1 -> USTART3 -> USTART4 -> USTART5 -> TPC and FIR
 Their decoder is an independent implementation of the scheme in `docs/firmware-container.md` (same permutation, XOR
 `0xff` and u32 sum; theirs credits Altsoph's mx3 analysis on the CHDK forum). Differences and additions:
 
-- They require the first 28 bytes of a block's head and tail to agree; `olyfw.mjs` does not check that. All 150
-  blocks of om-emu's 32 pinned `.BIN`s agree (X, a scan of the packed files), and E143's own updater compares the
-  first five words of head and tail before its checksum (`0x510348eb..0x510348f8`, error `0x3202`; D for the loop,
-  I that the second pointer is the tail). Their reason is a mirrored E-M1 III 1.2 file whose fifth block has kind
-  `ccd8` instead of `0107` while every checksum passes, which they reproduce as a bug of the historical packer.
+- They require the first 28 bytes of a block's head and tail to agree; `olyfw.mjs` checks that too since 2026-12-23
+  (section 9). All 150 blocks of om-emu's 32 pinned `.BIN`s agree (X, a scan of the packed files), and E143's own
+  updater compares the first five words of head and tail before its checksum (`0x510348eb..0x510348f8`, error `0x3202`;
+  D for the loop, X since 2026-12-23 that the second pointer is the tail, section 9). Their reason is a mirrored E-M1
+  III 1.2 file whose fifth block has kind `ccd8` instead of `0107` while every checksum passes, which they reproduce as
+  a bug of the historical packer.
 - The PEN-F updater accepts component-selective files: main only (21,364,736 bytes) or main plus OSD (44,433,408)
   instead of the full 87,031,808, under the name `DCOLYMP/E1229999.BIN` (the suffix selects the file; the build field
   is unchanged), same-version installs included; a combined file programs OSD before main (their N and physical).
 - E143's updater maps block type letters to the same errors as E122's (`0x51034936..0x5103496a`: `A`/`E`/`L`/`F` ->
-  `0x3210..0x3213`, default `0x3203`; D). Whether E143's validation checks anything beyond the head/tail words and the
-  sum is ? (not read).
+  `0x3210..0x3213`, default `0x3203`; D). What E143's validation checks beyond the head/tail words and the sum: the
+  descrambled length, the type's first letter and the model (X, section 9).
 - USB update (their N with a desktop trace): GetFirmwareUpdateMode `0x911c`, metadata `0x9125` (else `0x100c`),
   split transfer `0x9119` in chunks of at most `0xf800`, FirmwareCheck `0x9121`, CheckStatus `0x9122`,
   UpdateInitiate `0x9123`, carried as Olympus SCSI commands `C0`/`C1`/`C3`. This extends the jove reference in
@@ -158,8 +159,8 @@ Their decoder is an independent implementation of the scheme in `docs/firmware-c
 - **Processing jobs** (their `CREATIVE_PROCESSING_JOBS.md`, N): a job owns an embedded 1,132-byte request (kind 0;
   kind 3 is 624 bytes) and sixteen 52-byte operation records; COLOR is one development request, creative MONO three
   outer entries and four requests; a list of the per-unit builders (matrix, six-axis hue/saturation, gamma, chroma,
-  twelve-sector HSL, tone, sharpening, grain). This is the kind of parameter-block map `docs/hle-gaps.md` 4.3's seam
-  C2 step needs; the E143 and E147 counterparts are located since 2026-11-14 (`docs/hle-gaps.md` 4.3.12, "The
+  twelve-sector HSL, tone, sharpening, grain). This is the kind of parameter-block map `docs/hle-gaps/4.3.md` 4.3's seam
+  C2 step needs; the E143 and E147 counterparts are located since 2026-11-14 (`docs/hle-gaps/4.3a.md` 4.3.12, "The
   still's stage builders on E122, E143 and E147": each builder's entry, frame and call sites on the three bodies;
   the matrix builder, by the lead alone the list's first call, is not in that table). Its offsets agree with this
   section's: the saturation set at request + 1076 (E122), + 1479 (E143) and + 1739 (E147), and the HSL builder's
@@ -194,7 +195,7 @@ Their decoder is an independent implementation of the scheme in `docs/firmware-c
   `set_mcon.cgi`, which read and write setting records by id; the raw setter changes stored records without refreshing
   the live copies, so their extension goes through the application setter instead (their N and physical). E143 holds
   the same three names in its main block (D: strings). For the "virtual smartphone over the firmware's own OI.Share
-  API" of `docs/hle-gaps.md` 4.11 this is the command set to target; their PEN-F parser addresses do not carry over,
+  API" of `docs/hle-gaps/4.11.md` 4.11 this is the command set to target; their PEN-F parser addresses do not carry over,
   as the OM-1's wireless side runs on CPU 1 and the A53.
 - USB: section 2.2.
 
@@ -228,12 +229,12 @@ OK + power path to the SD updater is not traced, so recovery is shown only for t
 | Stock pinning | per-range before / after hashes | input and output file digests, block checksums (`artifacts/nd128/manifest.json`) |
 | Verification | native slices in a strict GNU simulator, then a camera | a restricted interpreter, then emu slices (`check_nd128`); no camera |
 | Container | main + OSD only, checksums recomputed | full file, main block's tail sum recomputed |
-| Acceptance by the updater | shown on a PEN-F (their N on the validator, physical install) | open: "whether the camera accepts a no-op image" (ROADMAP) |
+| Acceptance by the updater | shown on a PEN-F (their N on the validator, physical install) | its validation code accepts the no-op repack and the ND128 candidate in the lab (X, section 9); a camera's install is open |
 
 What transfers: running the firmware's **own** update validator on a candidate before any camera (follow-up 1), the
-head/tail check (follow-up 2), per-range before-hashes in the ND128 manifest, and code-space qualification for any
-patch larger than an in-place rewrite. What does not: their acceptance result is the PEN-F's updater; E143's shares
-the error map (2.2) but its full validation is unread.
+head/tail check (follow-up 2), per-range before-hashes in the ND128 manifest, and code-space qualification for any patch
+larger than an in-place rewrite. What does not: their acceptance result is the PEN-F's updater; E143's shares the error
+map (2.2); its validation is read and run in section 9.
 
 ### 3.1 The released image, diffed against our stock E122
 
@@ -317,7 +318,7 @@ opens on Picture Mode (cell 111) and direct Picture Mode (`0x0418`, panel 500) p
 (`docs/om1-menu-spec.md`), so the lab can show whether Color Creator 2 is offered, step its values through the store
 (ids 909-956), and, if its editor opens, screen-test a patched editor frame by frame. The COLOR builder does not run
 in a session: the 2026-10-23 coverage union (`bin/fwmap.mjs cover`) has no executed offset in
-`0x504f4c00..0x504f4e00` (X), as the capture stops at seam C (`docs/hle-gaps.md` 4.3). It can be driven as a function
+`0x504f4c00..0x504f4e00` (X), as the capture stops at seam C (`docs/hle-gaps/4.3.md` 4.3). It can be driven as a function
 slice with `bin/debug.mjs`, as `check_nd128` drives the ND selector, to read the coefficient records a patched builder
 writes; pixels stay out of reach.
 
@@ -355,13 +356,13 @@ event-per-assumption trace is close to what om-emu's stand-in lists already give
 
 ## 7. Follow-ups, ranked
 
-1. **Run E143's own update validation in emu** on a no-op repack and on the ND128 candidate: first read the chain
-   around `0x510348e0..0x5103496a` and its checksum call `0x5012a6a0` for anything beyond head/tail and sum, then drive
-   it as a slice. Size: 2-4 days. Payoff: the firmware's own verdict on our container, the first step of the patch
-   track's open "does the camera accept it" (not the write or the boot).
+1. **Run E143's own update validation in emu** on a no-op repack and on the ND128 candidate: first read the chain around
+   `0x510348e0..0x5103496a` and its checksum call `0x5012a6a0` for anything beyond head/tail and sum, then drive it as a
+   slice. Size: 2-4 days. Payoff: the firmware's own verdict on our container, the first step of the patch track's open
+   "does the camera accept it" (not the write or the boot). **Done 2026-12-23** (section 9).
 2. **Head/tail agreement in the unpackers**: the first 28 bytes in `emu/src/fw/olyfw.mjs`, `tools/olyfw.py` and
    `tools/om1_nd128.py`'s verification. Size: an hour with a test. Payoff: catches a malformed repack that still
-   checksums; all 150 pinned blocks pass.
+   checksums; all 150 pinned blocks pass. **Done 2026-12-23** (section 9).
 3. **E118 board facts from section 2.1**: `ipi_set` `+0x308`, `ipi_clear` `+0x30c`, `kick` `+0x310`, `irq_ipi` 120
    into `FAMILIES.E118` with this evidence, and the outside copy served as erased flash. Size: a day. Payoff: small
    alone (the import still stops at `irq_osd_engine`); a step of the board port, which stays weeks.
@@ -426,7 +427,7 @@ says so:
 
 Two things there touch om-emu's still path. Their E-M10 note relays that an ordinary still is a direct Bayer-to-JPEG
 job with no complete YCC image in memory the CPU can reach (`docs/color/e-m10/PROCESSING.md`, an author's report on
-another body), which is what `docs/hle-gaps.md` 4.3.9 infers for E143 from the code. And three PEN-F documents that
+another body), which is what `docs/hle-gaps/4.3a.md` 4.3.9 infers for E143 from the code. And three PEN-F documents that
 were already there at `539fcf1` and that the first reading did not compare, `docs/color/pen-f/SHARPENING.md`,
 `GRAIN.md` and `SHADING.md`, are with their probes the source of the call fixtures olyom-isp-bench runs on om-emu's
 CPU core (`analysis/olyom-isp-bench/README.md`).
@@ -470,7 +471,7 @@ report). Line numbers are theirs at `d565cb6`.
 - The browser player loaded the stock `.BIN` locally and sent only GET requests for static files
   (`OM_EMU.md:38-41`): an independent run of what `bin/webgate.mjs` checks.
 - The standalone debugger defaults to the ND128 candidate's image (`OM_EMU.md:71-72`), as `bin/debug.mjs` says.
-- A JPEG on the lab's card is no test of HSL, grain or vignette pixels (`OM_EMU.md:91-92`): `docs/hle-gaps.md` 4.3.9.
+- A JPEG on the lab's card is no test of HSL, grain or vignette pixels (`OM_EMU.md:91-92`): `docs/hle-gaps/4.3a.md` 4.3.9.
 - The alignment fault caught what their GNU harness had let through in a UI patch (`OM_EMU.md:80-82`), the point of
   section 5 above.
 - Their HSL release as an overlay: 5,145 changed main-block bytes and 725 resource bytes (`pen-f/OM_EMU.md:87-90`),
@@ -497,7 +498,7 @@ report). Line numbers are theirs at `d565cb6`.
    save path is not read (?).
 5. *The COLOR editor's graphics on the PEN-F.* In their frames the stock wheel and polygon are absent, and so are
    menu background graphics (`pen-f/OM_EMU.md:41-42`, `OM_EMU.md:93-98`); they name the OM-3's C3D path
-   (`docs/hle-gaps.md` 4.12) as a plausible cause for the wheel and say they did not trace it. om-emu's documents say
+   (`docs/hle-gaps/4.12.md` 4.12) as a plausible cause for the wheel and say they did not trace it. om-emu's documents say
    nothing about either on E122, and neither was reproduced here. Finding the cause: days; a fix depends on it.
 6. *The front creative dial on the PEN-F.* The lab decodes its five positions from E122's tables (D: the code
    `0x1906`, five entries in UI_IN's group 10) and names none (`emu/src/lab/play.mjs`); their probe leaves it out
@@ -529,9 +530,111 @@ the release. Whether the camera enters the editor at the press or at the release
 `0x1208` with `0x1224` on E148, E144, E137, E142, E140, E125 and E130; `0x1224` on E118 and E120; `0x120b` twice and
 a second code-4 key on E139; `0x120b`, `0x1224` and seven more on E134); E143, E146, E133, E145, E129 and E132 have
 none. What a held level changes in those sessions was not looked at (?). Not fixed as of 2026-11-14; recorded as the
-lab's defect in `emu/FIDELITY-NOTES.md` 7.7.
+lab's defect in `emu/FIDELITY-NOTES.md` 7.7. Fixed 2026-11-22 (`docs/hle-gaps/4.7.md` 4.7.8): every type-2 entry idles
+released, E122 has the controls `picfn_left` / `picfn_right`, and with a real press edge E122's GUI enters
+SS_REC/ID_ST_SETVAL at the left input's release, not at its press (X).
 
 What it would take: two control rows wired where a body's table holds the codes, named as the firmware names them;
 the idle image giving every type-2 entry of the body's table its released level; and a session test on E122 whose
 expectations are om-emu's own runs (the GUI state after the left input's press and after its release, the setting one
 dial step writes). Their observations are the lead, not the expectation.
+
+## 9. E143's own update validation, run on repacked files (2026-12-23)
+
+Follow-ups 1 and 2 of section 7: what the OM-1's updater checks beyond the head, tail and sum, and what it answers to a
+no-op repack and to the ND128 candidate. Addresses are E143 code in om-emu's notation. X here means the firmware's own
+function ran on the file in the lab.
+
+**Read this before trusting it with a camera.** The runs show that the updater's *validation code* accepts a file's
+bytes. They do not show that a camera installs the file or starts afterwards. Not run: finding and reading the file on a
+card, the update service's task around the function, the sub-CPU's update, every flash erase and write, the reboot. The
+ND128 candidate passes this validation and still must not go on a camera: its 128 frames do not fit the composite's
+64-entry list (`analysis/nd128/README.md`).
+
+**Answer.** E143's updater answers 0 to the vendor's 240,779,264-byte `.BIN`, to the no-op repack (the same bytes: all
+six blocks repacked, byte for byte the vendor's file, X) and to the ND128 candidate (built in memory, its sha256 the
+manifest's `a17baf28...`) (X, whole files, 1,489,822,971 instructions each). E146's and E147's answer 0 to their own
+stock files (X). It compares no version, no load address and no list of blocks.
+
+**The OM-1's file passes the OM-1 Mark II's validation.** E146 takes blocks of model `0x1430` (E143) beside its own
+`0x1460`: a second compare at `0x51042188` (D), and E143's whole stock `.BIN` gets 0 from E146's function (X). So on a
+Mark II these checks do not catch the wrong body's file; what does, if anything, is before them (the card's file name
+pattern) or after them, neither run. Why the code has it is ?. The other way is refused: E143 takes `0x1430` only, and
+E142, E144, E147, E148 and E122 take only their own number (X, every model number `0x1000`..`0x14f0`).
+
+**The function.** `0x5103565f(a0 file, d0 size, a1 record or 0, d1 mode)`; mode 0 validates, then writes; mode 1 writes
+without validating; mode 2 validates only (D; modes 0 and 2 X). The update service (`FIRMUP_SRV`, entry `0x5103518a`)
+calls it from the jump table `0x612bcd18` by request type: 1 for a body update from the card, mode 0 (`0x51035270`); 3
+for the USB route's check, mode 2 (`0x51035512`); 4 for the USB route's write, mode 1 (`0x510355b4`), which relies on
+the earlier check, whose descrambling was done in place (D).
+
+**The checks, in order** (the error answered; each row X on a made-up file unless tagged):
+
+| Step | Where | Refused with |
+|---|---|---|
+| The file's size is not 0 | the service, `0x51035216` (D) | no call, the error path |
+| Split into rows {start, load address, body length + 64} from the heads' lengths, at most 32 | `0x5012a71a` | `0x3322`, only when the 32nd block overruns the file (the splitter's own code is `0x3321`) |
+| Then per block, in file order; the first error ends it: | | |
+| 1. Head byte `0x15` is 1: descramble in place; body + 64 a multiple of 16 and over 64 | `0x5103496d` | `0x3201` |
+| 2. The first five words of head and tail agree: type, model, pad, load address, length, version | `0x510348eb` | `0x3202` |
+| 3. The u32 sum over head, descrambled body and tail is 0 | `0x5012a6a0` | by type letter: A `0x3210`, E `0x3211`, L `0x3212`, F `0x3213`, others `0x3203` |
+| 4. Type letter E: the type starts with `O` | `0x5012a76a` | `0x3202` |
+| 5. The model is `0x1430` (E146: `0x1460` or `0x1430`) | `0x51035766` | `0x3202` |
+| 6. The kind (head byte `0x14`) picks the block's slot | `0x5103577a` on | not refused: an unknown kind is only printed |
+
+Details: a block of kind `0x10` (a boot loader's) is summed without its head, and its error takes a body byte for the
+type letter. Byte `0x16` set to 1 makes step 4 want `OLY` instead of `O` (D). The letters A, V, T, D, I, M, K, N and Q
+have rows of their own, L and F without the model compare (D); an unknown letter is only printed.
+
+**What it takes although it looks wrong** (X, a row each): another version; another load address; a file with no main
+block; the main block twice (the later one is used, D); a tail whose kind or last pad word differs from the head's; an
+unknown kind or type letter; a wrong sum in a 33rd block, which it does not see. The load address matters most: the
+writer puts the block at the address its head gives (`0x510363b3`, below), so a wrong one that is consistent in head,
+tail and sum passes every check here.
+
+**From the check to the first write.** With mode 0 on a made-up file holding the six stock kinds, each writer answered 0
+by the test: a wrong sum in the last block stops it before any writer; a good file goes to the sub-CPU's writer
+`0x5103655b`, then the "LUKE" part's `0x51036510` (kind `0x0e`), then the NAND writer `0x510363b3` for the pictures
+(`0x4e1e0000`), the large data (`0x458c0000`), the resources (`0x41ec0000`) and last the main code (`0x50000000`),
+whatever the file's own order (X). A file with only the main block reaches `0x500022c2(a0 the block, a1 0x50000000, d0
+its length + 64, d1 0x10101)` as its first flash call (X, stopped there). So a vendor-shaped file's first step that
+needs a device is the sub-CPU's update, before any NAND write. It has checks of its own (D, not run): at most `0x80000`
+bytes (else 9), a "phase" byte in the tail's version field (`0x51036b7d`; another phase is skipped as done), and the
+creation date, word `0x18` of the block's tail, against the one at `0x0803fff8` in the sub-CPU (`0x51036c0d`): the same
+date is skipped as "unnecessary", so a repack with the stock sub-CPU block does not rewrite a sub-CPU that already holds
+it. The connect to the sub-CPU (`0x51037196`) comes before that comparison. In the stock files that word is a Unix time
+(E143 and E146 `0x628d8df3`, 2022-05-25; E147 `0x652f3ab5`, 2023-10-18; X, a scan of the heads).
+
+**Before the validation, on a card** (D, not run): the updater's task `0x51034a0c` mounts the card and looks in
+`DCOLYMP` for eleven rows of name patterns (table `0x612bbfdc`), the body's last: `E143????BIN`, else `G143`, `H143`,
+`W143`. Of the files that match it takes the one whose four characters, read as hex, are highest, and `0000` never
+matches (`0x5103505f`). The file is read to `0xa5530000`. No comparison of a file version with the installed one was
+found on this path; the menus and OM Workspace before it were not read.
+
+**What our readers check.** `emu/src/fw/olyfw.mjs` refuses a block whose head and tail differ in the first 28 bytes,
+naming the offset, for all its users; the Worker's own block 2 reader (`emu/web/setnames.mjs`) and `--main`'s resource
+block (`emu/src/fw/patch.mjs`) do the same, and `tools/olyfw.py` prints `ends_ok`. That is stricter than the camera,
+which compares 20 bytes. All 155 blocks of the 33 pinned `.BIN`s pass (X). (The "150 blocks of 32" of 2.2 was the count
+before E148.)
+
+**Other bodies.** The splitter, its caller and the function's entry are found by one form on all 33 bodies' run-time
+images (X, `validatorOf` in the test; E139, E144 and E148 hold the code compressed). E146 and E147 give E143's answer to
+every made-up file with their own model, but for E146's second model above (X). So do E142, E144 and E148; E122 differs
+in two rows: it does not know kind `0x10`, and a type not starting with `O` is `0x0001` there (X, run once, not in
+`bin/test.mjs`).
+
+**What was run.** `emu/test/test_fwcheck.mjs`: units 36/36; E143 with whole files 111/111; `--quick` on E146, E147,
+E142, E144 and E148 95/95, on E122 91/95 (the two rows above). E146 and E147 with their whole stock file: 100/100 each.
+`node emu/test/test_fwcheck.mjs --bin FILE` (with `OM_EMU_MODEL`) prints the validator's answer to a file of the user's
+and warns where the file's load addresses, blocks or version differ from the release's. Harness, the test's own: the
+kernel's prints recorded, its cache flush returning at once; no session and no stand-in.
+
+**Open.**
+- Everything after the validation: the sub-CPU's update, the NAND writes, the reboot, and whether a camera installs a
+  no-op or changed E143 file (?).
+- The smallest no-op probe for a camera, a stock main block alone: E143's stock main block alone passes (X); whether
+  installing it is harmless is ?.
+- The camera descrambles a block when byte `0x15` is 1, our readers when the flags word is not 0. All pinned blocks have
+  byte `0x15` = 1, so no known file tells the two apart.
+- With exactly 32 blocks or more the splitter's end mark lands on its caller's saved `d3` (X). No vendor file has more
+  than eight (E134; the others six or fewer).

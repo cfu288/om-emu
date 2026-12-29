@@ -1,8 +1,9 @@
 // The STM32L4's I2C controller (RM0394 section 37, I2C1 at 0x40005400, I2C2 at 0x40005800) in master and slave mode
 // at register level. Master mode: CR1 / CR2 / OAR / TIMINGR / TIMEOUTR, ISR with ICR, TXDR / RXDR, and the master transfer: START sends the
 // address (CR2.SADD, RD_WRN), then NBYTES bytes with TXIS / RXNE per byte, TC or TCR (RELOAD) after the last, or a STOP
-// (AUTOEND, or CR2.STOP) with STOPF and BUSY clear; a NACK sets NACKF and a STOP follows by itself (RM0394 37.4.8). A
-// byte takes 9 SCL periods from TIMINGR and the kernel clock (I2CxSEL in CCIPR). Interrupts: event IRQ (TXIS, RXNE,
+// (AUTOEND, or CR2.STOP) with STOPF and BUSY clear; TCR holds the bus until a non-zero NBYTES is written to CR2, the
+// transfer then going on with that count (slave RELOAD needs SBC, unmodelled below); a NACK sets NACKF and a STOP
+// follows by itself (RM0394 37.4.8). A byte takes 9 SCL periods from TIMINGR and the kernel clock (I2CxSEL in CCIPR). Interrupts: event IRQ (TXIS, RXNE,
 // ADDR, NACKF, STOPF, TC, TCR with their enables) and error IRQ (BERR, ARLO, OVR, TIMEOUT, ALERT); DMA requests when
 // CR1.TXDMAEN / RXDMAEN and the machine wired a channel (else Unmodelled). The devices on the bus are the board's:
 // device(address) returns {start(read), write(byte) -> ack, read() -> byte, stop()} or null; a missing device NACKs
@@ -17,7 +18,8 @@
 // again. CR1.WUPEN lets an address match wake the chip from Stop 0 / 1 (the machine runs the controller there,
 // stm32l4.mjs, by wakeCapable()). The master's bits take its own SCL period (masterTransfer's hz), the bus is never
 // held by a third party (I). Not modelled, each throws Unmodelled where it would act: slave byte control (SBC),
-// NOSTRETCH in slave mode, DMA, 10-bit addresses, a second master on a busy bus, and SMBus (SMBHEN, SMBDEN, PECEN):
+// NOSTRETCH in slave mode, DMA, 10-bit addresses, a second master on a busy bus, and SMBus (SMBHEN, SMBDEN, PECEN, and
+// TIMEOUTR's bus timeouts TIMOUTEN and TEXTEN):
 // no SMBus bit is evidenced in the image's configuration (docs/om1-scpu-spec.md section 8 step 5 records the I2C
 // controllers' TIMINGR only), so all of them stay unmodelled. The analog and digital filters are not modelled.
 import { Regs, Unmodelled, merge } from './regs.mjs';
@@ -43,7 +45,7 @@ export class I2c extends Regs {
     this.cr1 = 0; this.cr2 = 0; this.oar1 = 0; this.oar2 = 0; this.timingr = 0; this.timeoutr = 0;
     this.isr = TXE; this.rxdr = 0; this.txdr = 0; this.txFull = false;
     this.ev = this.sched ? this.sched.cancel(this.ev) : null;
-    this.dev = null; this.count = 0; this.cur = null;
+    this.dev = null; this.cur = null;
     this.slEv = this.sched ? this.sched.cancel(this.slEv) : null;
     this.sl = null;                               // the board master's transfer to this slave
     if (this.irq) this.update();
@@ -86,13 +88,17 @@ export class I2c extends Regs {
         this.cr2 = nv & ~(START | STOP);
         if (start && (this.cr1 & PE)) this.start();
         else if (stop && (this.isr & BUSY)) this.stopNow();
+        else if ((this.isr & TCR) && this.cur && (mask & 0x00ff0000) && (this.cr2 & 0x00ff0000)) this.reload();
         this.update();
         return;
       }
       case OAR1: this.oar1 = merge(this.oar1, v, mask, 0x87ff); return;
       case OAR2: this.oar2 = merge(this.oar2, v, mask, 0x87fe); return;
       case TIMINGR: this.timingr = merge(this.timingr, v, mask, 0xf0ffffff); return;
-      case TIMEOUTR: this.timeoutr = merge(this.timeoutr, v, mask); return;
+      case TIMEOUTR:
+        this.timeoutr = merge(this.timeoutr, v, mask);
+        if (this.timeoutr & ((1 << 15) | (1 << 31))) throw new Unmodelled(`${this.name} bus timeouts (TIMEOUTR 0x${this.timeoutr.toString(16)})`);
+        return;
       case ISR:                                   // TXE can be set (flush), TXIS set when NOSTRETCH
         if (v & mask & TXE) { this.isr |= TXE; this.txFull = false; }
         return;
@@ -123,6 +129,7 @@ export class I2c extends Regs {
   start() {
     if (this.cr2 & (1 << 11)) throw new Unmodelled(`${this.name} 10-bit addressing`);
     if (this.sl) throw new Unmodelled(`${this.name} a START while another master holds the bus (arbitration)`);
+    this.ev = this.sched.cancel(this.ev);
     const addr = (this.cr2 >>> 1) & 0x7f, read = (this.cr2 & RD_WRN) !== 0;
     this.isr |= BUSY; this.isr &= ~(TC | TCR);
     this.cur = { addr, read, n: (this.cr2 >>> 16) & 0xff, done: 0, waitTx: false, bytes: [] };
@@ -171,13 +178,22 @@ export class I2c extends Regs {
     if (this.sl && this.sl.wait === 'rx') { const b = this.sl.held; this.sl.held = -1; this.sl.wait = ''; this.slaveTake(b); }
     this.update();
   }
+  // RELOAD: TCR after NBYTES bytes, SCL stretched until software writes a non-zero NBYTES (reload())
   end() {
-    if (this.cr2 & RELOAD) { this.isr |= TCR; this.cur.done = 0; this.cur.n = (this.cr2 >>> 16) & 0xff; this.update(); return; }
+    if (this.cr2 & RELOAD) { this.isr |= TCR; this.update(); return; }
     if (this.cr2 & AUTOEND) return this.stopNow();
     this.isr |= TC; this.update();
   }
+  // a non-zero NBYTES written while TCR is set (RM0394 37.4.8, 37.7.7): TCR clears and the transfer goes on with the
+  // new count, ending in TCR again, TC or the AUTOEND STOP by the RELOAD and AUTOEND now in CR2
+  reload() {
+    this.isr &= ~TCR;
+    this.cur.n = (this.cr2 >>> 16) & 0xff; this.cur.done = 0;
+    this.next();
+  }
   nack() { this.isr |= NACKF; this.stopNow(); }
   stopNow() {
+    this.ev = this.sched.cancel(this.ev);
     if (this.dev) this.dev.stop();
     this.dev = null; this.cur = null;
     this.isr = (this.isr | STOPF) & ~(BUSY | TC | TCR);

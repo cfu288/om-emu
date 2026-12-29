@@ -1,5 +1,5 @@
 // S-MODPOST, the posts to S-MODACK's module queues that do not come through the application's API sender
-// (src/lab/camapp.mjs MODPOST_E143; docs/hle-gaps.md 4.1.11), and S-MODACK's PC_PD_CMD_EXEC by its object name
+// (src/lab/camapp.mjs MODPOST_E143; docs/hle-gaps/4.1.md 4.1.11), and S-MODACK's PC_PD_CMD_EXEC by its object name
 // (src/fw/facts.mjs objectNameId; docs/model-survey.md finding 130):
 //   modpostUnits   (no firmware) the rule modpost_entry: each post it lists (eighteen, from the API layer's direct
 //                  senders and 0x503a05fb) matches by its queue, OlyQeWr's return in the sender's wrapper and the whole
@@ -22,14 +22,20 @@
 //                  command 3, which no sender posts, through the API's direct post from the lab) stays: ZOOM_EXEC
 //                  holds one message, the second send waits, and the guard names the queue and the two posts with
 //                  their sender
-//   node emu/test/test_modpost.mjs [units|session]
+//   modpostZoomSession  the zoom requests on another body (modpost_zoom, src/fw/facts-rec.mjs zoomPosts; docs/model-survey.md
+//                  finding 212): a button given the power zoom's function and pressed four times posts one at each press
+//                  (E125 and E137: from the third on, X), taken, ZOOM_EXEC holding none, and S2 takes its picture. The control, with the list emptied: the
+//                  second press fills the queue and the guard stops the session
+//   node emu/test/test_modpost.mjs [units|session|zoom]    (zoom: OM_EMU_MODEL=E120, E118, E125, E130 or E137)
+import { partNamed } from './testrun.mjs';
+
 const h8 = (v) => '0x' + (v >>> 0).toString(16);
 // TAKE's queue count (0x502ce6ae, d0 the queue: ref_dtq's message count, D; test_take_release.mjs uses it for
 // TAKE_EXEC); TAKE_EXEC and TAKE_FUNC (src/fw/facts.mjs API_TARGETS_E143's targets 6 and 25); the senders' wrappers'
 // OlyQeWr returns: the API's direct post 0x503ebe46 and TAKE's send 0x502ce57b (D)
 const QUEUE_COUNT = 0x502CE6AE, TAKE_EXEC = 0x5A, TAKE_FUNC = 0x5E, VIA_API_POST = 0x503EBE71, VIA_TAKE_SEND = 0x502CE58C;
 // the API layer's direct senders S-MODPOST lists, run from the lab ([entry, d0 (API 0x20014's kind), how: 'call' for an
-// entry the call's register list frames, 'calls' for one with its own movm (0x50411caa)], D: docs/hle-gaps.md 4.1.11),
+// entry the call's register list frames, 'calls' for one with its own movm (0x50411caa)], D: docs/hle-gaps/4.1.md 4.1.11),
 // and the posts each makes, API 0x20030 (api_rec 0x504100f2) by its kinds 1, 2, 3, 4, 7, 8 among them (ZOOM_EXEC
 // {0, 0, 2 / 1 / 9 / 8 / 7 / 6, 0} through 0x503ebe46, D); the post S-MODPOST does not list: ZOOM_EXEC {0, 0, 3, 0}
 // through 0x503ebe46 from the lab (its struct {queue, timeout, size, 0, message}, D: 0x503ebe46's reads; command 3 is
@@ -118,13 +124,13 @@ export async function modpostSession() {
   const { MODPOST_E143 } = await import('../src/lab/camapp.mjs');
   const env = { rom: loadImage(), resBlock: loadBlock(), nand: loadNand(), createHash, wallClock: () => performance.now() / 1000 };
   const open = (mode, control = false) => {
-    const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true }, env);
+    const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, camapp: '1' }, env);
     pl.camapp_components = mode === 3; pl.camapp_native_tra = mode === 3;
     const saved = MODPOST_E143.splice(0, control ? MODPOST_E143.length : 0);    // the control: none taken
     const close = () => { pl.close_session(); MODPOST_E143.push(...saved); };       // (until the session closes)
     try { pl.open_session(); } catch (e) { close(); throw e; }
     const s = pl.session, lab = s.lab, ca = s.camapp;
-    // S-TAKERDY off (docs/hle-gaps.md 4.1.12): with it S1's take-ready finishes at once and S2 asks for the picture
+    // S-TAKERDY off (docs/hle-gaps/4.1.md 4.1.12): with it S1's take-ready finishes at once and S2 asks for the picture
     // through the API sender (command 11); the take API's control 0x40, the direct post of command 5, is the S2 of a
     // take-ready not yet finished, which the lab reaches only so
     ca.takerdy_on = false;
@@ -218,11 +224,42 @@ export async function modpostSession() {
   return { checks, bad };
 }
 
+const POWER_ZOOM = 15130;                       // the function's id in a button's list (X: the values its setting takes)
+export async function modpostZoomSession() {
+  const bad = [];
+  let checks = 0;
+  const ok = (cond, what) => { checks++; if (!cond) bad.push(what); };
+  const { MODEL } = await import('../src/fw/model.mjs');
+  const { openSession } = await import('../host/session.mjs');
+  const { functionButton } = await import('../host/walk.mjs');
+  const { FACTS } = await import('../src/fw/ports.mjs');
+  for (const control of [false, true]) {
+    const s = await openSession({ model: MODEL, nvram: 'off', settle: 400, goOn: true });
+    try {
+      const button = await functionButton(s), ses = s.player.session, ca = ses.camapp, q = FACTS[MODEL].api.queues.ZOOM_EXEC, posts = () => [...ses.steps.flatMap((x) => x.camapp ?? []), ...ca.log].filter(([k, d]) => k === 'modpost' && d.startsWith('ZOOM_EXEC'));
+      s.step('scene:preset=chart');
+      if (control) ca.zoom_posts = [];
+      s.step(`SET:${button.setting}=${POWER_ZOOM}`);
+      let r = null, n = 0;
+      for (; n < 4 && (r = s.step(button.key)).ok; n++);
+      if (control) { ok(!r.ok && n < 4 && /waits on a full queue: queue \d+ .*S-MODPOST passed on \d+ direct posts to it: .*ZOOM_EXEC/.test(r.error ?? ''), `${MODEL}, control, no zoom post taken: ${n} presses, ${r.error?.slice(0, 300)}`); continue; }
+      // one post a press, in and out by turns (X; E125 and E137 from the third press on)
+      const taken = posts(), left = ca.modpost_left.get(q) ?? [], want = ['E125', 'E137'].includes(MODEL) ? [2, 1] : [2, 1, 2, 1];
+      ok(r.ok && n === 4 && taken.length === want.length && taken.every(([, d], i) => new RegExp(`cmd ${want[i]} .*: taken as ZOOM`).test(d)) && !left.length, `${MODEL}: ${button.key} pressed ${n} times: ${JSON.stringify(taken).slice(0, 400)}, ${left.length} left, ${r.error?.slice(0, 200)}`);
+      const files = () => ca.images.length, before = files(), shot = s.step('s2');
+      ok(shot.ok && s.step('wait:1500').ok && files() === before + 1, `${MODEL}: S2 after them: ${files() - before} pictures, ${shot.error?.slice(0, 200)}`);
+    } catch (e) { bad.push(`${MODEL}${control ? ', control' : ''}: ${e.message.slice(0, 600)}`); } finally { s.close(); }
+  }
+  return { checks, bad };
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const only = process.argv[2];
+  partNamed(only, ['units', 'session', 'zoom']);
   const u = !only || only === 'units' ? await modpostUnits() : { checks: 0, bad: [] };
-  const s = !only || only === 'session' ? await modpostSession() : { checks: 0, bad: [] };
-  console.log(`S-MODPOST units: ${u.checks - u.bad.length}/${u.checks}; in play: ${s.checks - s.bad.length}/${s.checks}`);
+  const s = only === 'zoom' ? await modpostZoomSession() : !only || only === 'session' ? await modpostSession() : { checks: 0, bad: [] };
+  if (only === 'zoom') console.log(`S-MODPOST's zoom requests (${process.env.OM_EMU_MODEL}): ${s.checks - s.bad.length}/${s.checks}`);
+  else console.log(`S-MODPOST units: ${u.checks - u.bad.length}/${u.checks}; in play: ${s.checks - s.bad.length}/${s.checks}`);
   [...u.bad, ...s.bad].forEach((x) => console.log('  ', x));
   process.exit(u.bad.length || s.bad.length ? 1 : 0);
 }

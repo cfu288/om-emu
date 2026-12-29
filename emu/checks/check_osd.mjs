@@ -20,12 +20,13 @@ import { CMDBUF, DEBUG, DRV_CMDBUF, DRV_MODE, ENGINE_ISR, EXPECTED_RECORDS, GPI_
   EngineDebug, OsdLab, choose_palette } from '../src/lab/osd.mjs';
 import { DRAW_PATH_RTOS } from '../src/lab/rtos.mjs';
 import { MAX_READ, MAX_WRITE } from '../src/lab/sim.mjs';
-import { LabError, AssertionError, FirmwareError, EngineError, KeyError, ValueError, RuntimeError } from '../src/lab/errors.mjs';
-import { pred, fault } from './lib/pred.mjs';
+import { LabError, AssertionError, FirmwareError, EngineError, KeyError, RuntimeError } from '../src/lab/errors.mjs';
+import { eq, fault } from './lib/eq.mjs';
 import { isValueError } from './lib/errors.mjs';
 import { deepEqual } from '../src/util/equal.mjs';
 import { show, asText } from '../src/util/show.mjs';
 import { pack, unpack, hexBytes } from '../src/util/bytes.mjs';
+import { mainUrl } from '../host/ismain.mjs';
 
 const SCRATCH = 0xA2030000;
 const STRIDE = fmt.STRIDE, WIDTH = fmt.WIDTH, HEIGHT = fmt.HEIGHT;
@@ -33,10 +34,10 @@ const BUFFERS = [0, 1, 2, 3, 4, 5];
 const RANGE6 = { range: 6 };              // rng.choice(BUFFERS): BUFFERS is range(6)
 let REC = null;                           // env.rec of the running check (osdcalls' recorder), or null
 const h8 = (v) => '0x' + (v >>> 0).toString(16).padStart(8, '0');
-// An assert through the predicate seam: AssertionError with `what` (a value, or a thunk built only on failure) as its
+// An assert through the result seam: AssertionError with `what` (a value, or a thunk built only on failure) as its
 // text.
 function check(cond, what = null) {
-  if (!pred(!!cond, 2)) { const w = typeof what === 'function' ? what() : what; throw new AssertionError(w === null ? '' : asText(w)); }
+  if (!eq(!!cond, true, 2)) { const w = typeof what === 'function' ? what() : what; throw new AssertionError(w === null ? '' : asText(w)); }
 }
 const bytesEq = (a, b) => { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; };
 const cat = (...parts) => { const o = new Uint8Array(parts.reduce((s, p) => s + p.length, 0)); let k = 0; for (const p of parts) { o.set(p, k); k += p.length; } return o; };
@@ -161,7 +162,7 @@ function native_init(s) {
   lab.sim.write(SCRATCH, hexBytes('60'));
   lab.sim.reset({ pc: SCRATCH, a0: DEBUG + 0x200, d0: 1 });
   check(lab.sim.run([], true).fault === 2);
-  // JS-only fault point (checks/lib/pred.mjs): the CPU store into the engine's debug window
+  // JS-only fault point (checks/lib/eq.mjs): the CPU store into the engine's debug window
   // once more, so the OSD engine records a second DEBUG_CPU_WRITE
   if (fault('osd-debug-write')) { lab.sim.reset({ pc: SCRATCH, a0: DEBUG + 0x200, d0: 1 }); lab.sim.run([], true); }
   check(deepEqual(lab.engine.errors().map((e) => e.name), ['DEBUG_CPU_WRITE']), () => lab.engine.errors());
@@ -576,12 +577,13 @@ function registers(s) {
     [[0, 0xFF], ['OPCODE_UNKNOWN']],
     [[0xFF, 0x10], ['SEQUENCE']],
     [fill, ['SEQUENCE']],
-    [[((fill[0] & ~0xFF00) | 0x500) >>> 0, ...fill.slice(1), 0xFF], ['DEPTH']],
+    [[((fill[0] & ~0xFF00) | 0x400) >>> 0, ...fill.slice(1), 0xFF], ['DEPTH']],
+    [[((fill[0] & ~0x13FF00) | 0x500) >>> 0, 1, ...fill.slice(2), 0xFF], ['COLOR_HIGH']],   // (depth 5, the reset head's clear, fills with 0 alone)
     [[fill[0], 0x105, ...fill.slice(2), 0xFF], ['COLOR_HIGH']],
     [[(fill[0] | 1 << 22) >>> 0, ...fill.slice(1), 0xFF], ['WORD_BITS']],
     [[...fill.slice(0, 3), (fill[3] | 0x7FF) >>> 0, 0xFF], ['GUARD']],
     [[0x41, 0, 0xFF], ['OPCODE_UNMODELED']],
-    [[0x40, 0x12345678 >> 6, 0xFF], ['DMA_RANGE']],
+    [[0x40, 0x01234567 >> 6, 0xFF], ['DMA_RANGE']],     // below every range the bus backs (board.mjs: from 0x08000000)
     [[0xDEAD00FF], ['WORD_BITS']],
     [[...fill, 0x100FF], ['WORD_BITS']],
     [[...fill, 0xFF], []],
@@ -826,4 +828,4 @@ function main(argv) {
   return 0;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) runMain('check_osd.mjs', main);
+if (import.meta.url === mainUrl()) runMain('check_osd.mjs', main);

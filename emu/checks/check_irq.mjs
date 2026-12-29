@@ -2,30 +2,33 @@
 // The interrupt checks I1..I10 on the JS lab (Simulator,
 // HLE, NativeKernel, LabTask, the INTC and timer debug views, MenuLab for I4's menu session), with the check's
 // references from refs/irq.mjs (the image's static data, the ISA-manual and lab-assumption arithmetic) and its seeded
-// draws from refs/mt19937.mjs. --mutants runs the harness mutant (gate mode 2 on the I4 menu session) and each
+// draws from refs/mt19937.mjs. --mutants runs the harness mutant (gate mode 1 at the idle point on the I4 menu
+// session, whose gate-mode-2 assertion it targets) and each
 // machine mutant 20..31 (the machine option mutant, passed to every lab of the group); --only runs the
-// named groups. A Group's eq compares with deepEqual and prints both values with show().
+// named groups, with --mutants their mutants (a group without one is refused). A Group's eq compares with
+// deepEqual and prints both values with show().
 //   node emu/checks/check_irq.mjs [--mutants] [--only I1,I2,...]
 import { labEnv, loadImage, loadBlock, runMain } from './lib/env.mjs';
 import { parseArgs } from './lib/args.mjs';
 import { newRandom } from './lib/rngtape.mjs';
 import { Simulator, LAND, SP as SIM_SP } from '../src/lab/sim.mjs';
-import { HLE, FirmwareError, disasm, install_core_index, runtime } from '../src/lab/hle.mjs';
+import { HLE, FirmwareError, disasm, install_core_index, runtime, CALLER } from '../src/lab/hle.mjs';
 import { IDLE_DONE, LabTask, NativeKernel, SVC, TTS, system_time } from '../src/lab/kernel.mjs';
 import { PRINTS, ERRLOG } from '../src/lab/rtos.mjs';
 import { MenuLab } from '../src/lab/menu.mjs';
 import * as IRQ from '../src/lab/irq.mjs';
 import { AssertionError, RuntimeError } from '../src/lab/errors.mjs';
-import { pred, fault } from './lib/pred.mjs';
+import { eq, fault } from './lib/eq.mjs';
 import { deepEqual } from '../src/util/equal.mjs';
 import { show } from '../src/util/show.mjs';
 import { pack, unpack } from '../src/util/bytes.mjs';
 import * as REF from '../refs/irq.mjs';
+import { mainUrl } from '../host/ismain.mjs';
 
 const CODE = 0x1000, SP0 = 0x20100;
 const BREAK = [0xff];
 const M32 = 0xFFFFFFFF;
-const Z = 1, N = 2, C = 4, V = 8;
+const Z = 1, V = 8;
 const RESERVED = 0xC0F0;
 const TEST_BASE = 200;
 const TASK_CODE = 0xA2300200, TASK_STACK = 0xA2320000;
@@ -44,15 +47,19 @@ class Group {
   constructor(name) { this.name = name; this.problems = []; this.cases = 0; }
   eq(label, got, want) {
     this.cases += 1;
-    if (!pred(deepEqual(got, want), 2)) this.problems.push(`${label}: got ${show(got)}, want ${show(want)}`);
+    if (!eq(got, want, 2)) this.problems.push(`${label}: got ${show(got)}, want ${show(want)}`);
   }
   true(label, ok, detail = '') {
     this.cases += 1;
-    if (!pred(ok, 2)) this.problems.push(`${label}${detail ? ': ' + detail : ''}`);
+    if (!eq(!!ok, true, 2)) this.problems.push(`${label}${detail ? ': ' + detail : ''}`);
   }
 }
 // the Simulator / HLE with ORIGINAL; `with` closes it. machine: the machine options of the group's labs (labEnv)
-function withSim(machine, limit, fn) { const sim = new Simulator(labEnv({ machine }), limit); try { return fn(sim); } finally { sim.close(); } }
+// Every lab of the check runs --cpu-faults strict: I1 wants fault 6 for an RTI that pops reserved PSW bits, and the
+// mutant 24 (RTI opens a PSW write window) is caught by the fault it causes (X: under the lenient default I1 fails
+// and mutant 24 is missed; the default completes those with A-CPU-PSWRSV and A-CPU-PSWDELAY, FIDELITY 3.2)
+const irqEnv = (extra) => labEnv({ cpuFaults: 'strict', ...extra });
+function withSim(machine, limit, fn) { const sim = new Simulator(irqEnv({ machine }), limit); try { return fn(sim); } finally { sim.close(); } }
 function withHle(hle, fn) { try { return fn(hle); } finally { hle.close(); } }
 const regsDict = (r, keys) => Object.fromEntries(keys.map((k) => [k, r[k]]));
 
@@ -157,7 +164,7 @@ function i2(machine = {}, seed = 2) {
 
 // ---------------------------------------------------------------- K-native helpers
 function session(machine) {
-  const hle = new HLE(labEnv({ machine }));
+  const hle = new HLE(irqEnv({ machine }));
   hle.install_base_stubs();
   const prints = [];
   const pr = (name) => (hh, r) => {
@@ -223,8 +230,10 @@ function runTaskFn(hle, intc) {
   const [code, acceptAt, out] = taskFn();
   hle.sim.write(FN_CODE, code);
   intc.set_gate(IRQ.GATE_ANY);
+  // psw 0: the function opens its own PSW window (`mov 0xf00,d1; mov d1,psw`); the lab task's calls otherwise start
+  // with a task's PSW (H-TASKPSW, kernel.mjs TASK_PSW), which would take the presented levels at its first instruction
   try {
-    hle.call(disasm(FN_CODE), { a0: 0xA0A0A0A0, a1: 0xA1A1A1A1, lir: 0x11111111, lar: 0x1A1A1A1A }, null, [0, 0], 2000);
+    hle.call(disasm(FN_CODE), { a0: 0xA0A0A0A0, a1: 0xA1A1A1A1, lir: 0x11111111, lar: 0x1A1A1A1A, psw: 0 }, null, [0, 0], 2000);
   } finally {
     intc.set_gate(IRQ.GATE_PC, IDLE_DONE);
   }
@@ -343,12 +352,13 @@ function i4(machine = {}, menu = true, gate = null) {
   return g;
 }
 const ISTACK_LIMIT = 6 * 1024;
+// gate: the harness mutant, the gate the bring-up left replaced (mode, at IDLE_DONE)
 function i4Menu(machine, gate = null) {
   const g = new Group('I4 menu');
   let lab = null;
   const pattern = new Uint8Array(0x2000).fill(0xa5);
   try {
-    const mlab = new MenuLab(labEnv({ machine, resBlock: loadBlock() }), { key_mode: 'skip' });
+    const mlab = new MenuLab(irqEnv({ machine, resBlock: loadBlock() }), { key_mode: 'skip' });
     lab = mlab;
     const base = mlab.nk.kcb(112), size = mlab.nk.kcb(116);
     g.eq('kernel interrupt stack (kcb[112] base, kcb[116] size)', [base, size], [0x62E7FA00, 0x2000]);
@@ -360,7 +370,11 @@ function i4Menu(machine, gate = null) {
     const osd = mlab.nk.intc.sync().filter((x) => x === IRQ.IRQ_OSD_ENGINE).length;
     const [, acc] = mlab.nk.intc.accepted(acc0);
     const where = new Set(acc.map(([, pc]) => (pc !== IDLE_DONE ? disasm(pc) : 'IDLE_DONE')));
-    g.eq('menu entry: every acceptance at the idle point IDLE_DONE (H-IRQGATE)', [...where].sort(), ['IDLE_DONE']);
+    // the gate open anywhere PSW admits (ISA spec 11.6), never inside the harness's stub code (H-IRQSTUB,
+    // src/lab/kernel.mjs: CALLER's 0x800 bytes and the idle point's code beside IDLE_DONE, not IDLE_DONE itself)
+    const stub = (pc) => (pc >= CALLER && pc < CALLER + 0x800) || (pc >= IDLE_DONE - 0x80 && pc < IDLE_DONE + 0x100 && pc !== IDLE_DONE);
+    g.eq('menu entry: gate mode 2 (acceptAny)', mlab.nk.intc.gate()[0], IRQ.GATE_ANY);
+    g.eq('menu entry: no acceptance inside the harness stub code (H-IRQSTUB)', acc.filter(([, pc]) => stub(pc >>> 0)).map(([, pc]) => disasm(pc)), []);
     const n0 = mlab.nk.intc.sync().length;
     mlab.run_to_frame(2, 'check_irq I4');
     const line = mlab.vsc.irq_line(2);
@@ -444,7 +458,7 @@ function i5(machine = {}) {
     }
     g.eq('T2 HI across the firmware save/restore with HI and the unit clobbered in between', good, pairs.length);
   });
-  withHle(new HLE(labEnv({ machine })), (hle) => {
+  withHle(new HLE(irqEnv({ machine })), (hle) => {
     try {
       const r = hle.call(0x50012691, null, null, [0, 0], 10);
       g.eq('T3 self-test 0x50012691 natively (break(-112) on a mismatch)', [r.fault, r.insns > 50], [0, true]);
@@ -462,7 +476,7 @@ function i6(machine = {}) {
   const img = loadImage();
   const [op, clamp] = REF.attachClamp(img);
   g.eq('attach clamp constant (0x5002e947 mov imm8,d0)', [op, clamp], [0x80, 6]);
-  withHle(new HLE(labEnv({ machine })), (hle) => {
+  withHle(new HLE(irqEnv({ machine })), (hle) => {
     const sim = hle.sim;
     install_core_index(sim, 0);
     const intc = new IRQ.IntcDebug(sim);
@@ -538,6 +552,13 @@ function i6(machine = {}) {
 }
 
 // ---------------------------------------------------------------- I7
+// I7 and I9 run on lab time (the machine's time option null): their references (REF.timerSchedule, REF.uslab) predict
+// the timer unit from lab instants the check sets by RUN_TO_EVENT alone: every channel started at one t0, each stop
+// at an expiry, each read at the instant the last RUN_TO_EVENT reached. Under machine time, createMachine's default
+// since 2026-12-03, the HLE calls, the stores and the reads move the lab clock too (A-INSNTIME, 2 ns an instruction:
+// X, the four starts at t0 + 544, 820, 1096 and 1372 ns, the 1.5 ms read 1 us later), which those references do not
+// count; the timer units on machine time are test/test_mtime.mjs machineUnits'
+const LAB_TIME = { time: null };
 const PROGRAM = 0x5006449B, START = 0x500644FA;
 const CHAN_TABLE = 0x6011E3D8, MASK_TABLE = 0x6011E240, IRQ_TABLE = 0x6011E680;
 const I7_CHANNELS = new Map([[5, 1], [6, 999], [7, 2000], [8, 12345]]);
@@ -545,7 +566,7 @@ const I7_START = 7_345_678;
 function i7(machine = {}) {
   const g = new Group('I7 timer');
   const img = loadImage();
-  withHle(new HLE(labEnv({ machine })), (hle) => {
+  withHle(new HLE(irqEnv({ machine: { ...LAB_TIME, ...machine } })), (hle) => {
     const sim = hle.sim;
     install_core_index(sim, 0);
     const timer = new IRQ.TimerDebug(sim), intc = new IRQ.IntcDebug(sim);
@@ -675,7 +696,7 @@ function i8(machine = {}) {
 // ---------------------------------------------------------------- I9
 function i9(machine = {}) {
   const g = new Group('I9 us clock (A-USLAB)');
-  withHle(new HLE(labEnv({ machine })), (hle) => {
+  withHle(new HLE(irqEnv({ machine: { ...LAB_TIME, ...machine } })), (hle) => {
     const sim = hle.sim;
     install_core_index(sim, 0);
     const reload = 0x7FFFFFFF, td = new IRQ.TimerDebug(sim), us = () => Math.floor(td.time() / 1000);
@@ -741,7 +762,10 @@ function i10(machine = {}) {
     sim.word(LOG, 0xEEEEEEEE);
     const [wp, rp, ring, bit] = desc.get('0,0');
     const w0 = sim.read(wp, 1)[0];
-    r = hle.call(IRQ.IPI_POST, { d0: 0, a0: ISR_CODE, a1: 0x1234ABCD }, null, null, 2000);
+    lab.make_settle_sem();             // before the post: settle's first call is then its twai_sem
+    // psw 0: the post's state before the delivery. With a task's PSW (H-TASKPSW) the lab task takes level 2 inside
+    // the post itself, right after the doorbell write
+    r = hle.call(IRQ.IPI_POST, { d0: 0, a0: ISR_CODE, a1: 0x1234ABCD, psw: 0 }, null, null, 2000);
     g.eq('post(0, f, arg) from core 0: d0 0, ring [0][0] entry {f, arg} at its write index, index + 1, bank-0 pending = the descriptor bit, line 324 high, level 2 presented',
       [r.d0, [...unpack('<II', sim.read(ring + 8 * w0, 8))], sim.read(wp, 1)[0], intc.ipi_pending(0), intc.line(IRQ.IRQ_IPI)[0], intc.present_now().get(2) ?? null],
       [0, [ISR_CODE, 0x1234ABCD], (w0 + 1) % 32, bit, true, IRQ.IRQ_IPI]);
@@ -752,8 +776,10 @@ function i10(machine = {}) {
     const acc0 = intc.accepted()[0];
     lab.settle(() => 0, () => false);
     const [, acc] = intc.accepted(acc0);
-    g.eq('settle: the CPU accepts level 2 once at the idle point; 0x5002d83a, then the drain 0x50035be0 ran',
-      [acc.map(([lv, pc]) => [lv, pc]), seen.map(([n]) => n)], [[[2, IDLE_DONE]], ['handler', 'drain']]);
+    // at settle's own twai_sem, whose first instruction runs with a task's PSW (H-TASKPSW)
+    const at = runtime(SVC.twai_sem);
+    g.eq(`settle: the CPU accepts level 2 once at twai_sem's entry; 0x5002d83a, then the drain 0x50035be0 ran`,
+      [acc.map(([lv, pc]) => [lv, pc]), seen.map(([n]) => n)], [[[2, at]], ['handler', 'drain']]);
     g.eq('f ran with a0 = arg; pending 0 (the handler acked through +0x80c), line low, read index = write index',
       [sim.u32(LOG), intc.ipi_pending(0), intc.line(IRQ.IRQ_IPI)[0], sim.read(rp, 1)[0]], [0x1234ABCD, 0, false, (w0 + 1) % 32]);
     hle.hooks.delete(runtime(IRQ.IPI_HANDLER0));
@@ -780,7 +806,7 @@ function i10(machine = {}) {
     intc.ipi_request(3, 0, 0xFFFFFFFF);
     g.eq('no controller error', intc.errors()[0], 0);
   });
-  withHle(new HLE(labEnv({ machine })), (hle2) => {
+  withHle(new HLE(irqEnv({ machine })), (hle2) => {
     const sim = hle2.sim;
     install_core_index(sim, 0);
     const intc = new IRQ.IntcDebug(sim);
@@ -791,7 +817,7 @@ function i10(machine = {}) {
     g.eq('+0x808 ORs (0x50, then 0x10: one repeat counted), a CPU read returns the bits, debugger reads too',
       [r.fault, r.d0, sim.u32(IRQ.BANKS[1] + 0x808), intc.u32(IRQ.D_IPI_REPEATS)], [5, 0x50, 0x50, 1]);
     IRQ.cpu_store(sim, IRQ.BANKS[1] + 0x80C, 0x40);
-    // JS-only fault point (checks/lib/pred.mjs, for I10): a second store clears every pending bit of bank 1
+    // JS-only fault point (checks/lib/eq.mjs, for I10): a second store clears every pending bit of bank 1
     if (fault('ipi-80c-clear-all')) IRQ.cpu_store(sim, IRQ.BANKS[1] + 0x80C, 0xFFFFFFFF);
     g.eq('+0x80c clears the written bits', intc.ipi_pending(1), 0x10);
     const e0 = intc.errors()[0];
@@ -833,24 +859,29 @@ function main(argv) {
   const a = parseArgs('check_irq.mjs', argv, [{ opt: '--mutants', type: 'flag' }, { opt: '--only', type: 'str' }]);
   const t0 = performance.now();
   const secs = () => Math.round((performance.now() - t0) / 1000);
+  const names = a.only ? a.only.split(',') : Object.keys(GROUPS);
+  const unknown = names.filter((n) => !Object.hasOwn(GROUPS, n));
+  if (unknown.length) a.error(`--only: unknown group(s) ${unknown.join(', ')} (${Object.keys(GROUPS).join(', ')})`);
   if (a.mutants) {
+    const none = a.only ? names.filter((n) => n !== 'I4' && ![...MUTANTS.values()].some(([, group]) => group === n)) : [];
+    if (none.length) a.error(`--mutants: no mutant for group(s) ${none.join(', ')}`);
     const missed = [];
-    let g = i4({}, true, IRQ.GATE_ANY);
-    let caught = g.problems.length > 0;
-    console.log(`[${caught ? 'ok' : 'FAIL'}] harness mutant gate mode 2 (acceptance anywhere) on the I4 menu session: ${g.problems.length} problem(s)${g.problems.length ? ': ' + g.problems[0].slice(0, 160) : ''}`);
-    if (!caught) missed.push('gate-any');
+    // the gate-mode-2 assertion's control. (Dropping H-IRQSTUB's stub ranges is no control here: the menu session
+    // takes no interrupt inside them without the ranges either, X 2026-12-14; test_irqany.mjs's nc-stub session is.)
+    if (names.includes('I4')) {
+      const g = i4({}, true, IRQ.GATE_PC), caught = g.problems.some((p) => p.includes('gate mode 2'));
+      console.log(`[${caught ? 'ok' : 'FAIL'}] harness mutant gate mode 1 (the idle point alone) on the I4 menu session: ${g.problems.length} problem(s)${g.problems.length ? ': ' + g.problems[0].slice(0, 160) : ''}`);
+      if (!caught) missed.push('gate-pc');
+    }
     for (const [value, [what, group]] of MUTANTS) {
-      g = runGroup(group, { mutant: value }, group === 'I4' ? { menu: false } : {});
-      caught = g.problems.length > 0;
+      if (!names.includes(group)) continue;
+      const g = runGroup(group, { mutant: value }, group === 'I4' ? { menu: false } : {}), caught = g.problems.length > 0;
       console.log(`[${caught ? 'ok' : 'FAIL'}] mutant ${value} (${what}) -> ${group}: ${g.problems.length} problem(s)${g.problems.length ? ': ' + g.problems[0].slice(0, 120) : ''}`);
       if (!caught) missed.push(value);
     }
     console.log(`${!missed.length ? 'all mutants detected' : `MISSED ${show(missed)}`} (${secs()} s)`);
     return missed.length ? 1 : 0;
   }
-  const names = a.only ? a.only.split(',') : Object.keys(GROUPS);
-  const unknown = names.filter((n) => !Object.hasOwn(GROUPS, n));
-  if (unknown.length) a.error(`--only: unknown group(s) ${unknown.join(', ')} (${Object.keys(GROUPS).join(', ')})`);
   let bad = 0;
   for (const name of names) {
     const g = runGroup(name);
@@ -862,4 +893,4 @@ function main(argv) {
   console.log(`${!bad ? 'all groups passed' : 'FAILED'} (${bad} problem(s), ${secs()} s)`);
   return bad ? 1 : 0;
 }
-if (import.meta.url === `file://${process.argv[1]}`) runMain('check_irq.mjs', main);
+if (import.meta.url === mainUrl()) runMain('check_irq.mjs', main);

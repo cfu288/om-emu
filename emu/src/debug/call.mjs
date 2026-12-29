@@ -2,7 +2,7 @@
 // call (src/lab/hle.mjs HLE.call), so every hook and stand-in of the session answers as it does for the lab's own calls
 // (a raw single-step from the debugger runs past them). The live route (src/debug/live.mjs) serves it; a standalone
 // machine has no harness and refuses it (protocol.mjs).
-//   call {fn, space?, entry?, stops?, regs?, stack?, frame?, mem?, read?, restore?, limit?, scratch?}
+//   call {fn, space?, entry?, stops?, regs?, sp?, mdr?, stack?, frame?, mem?, read?, restore?, limit?, scratch?}
 //     fn       the function's entry: an address in the image's notation range (0x50000000 + body offset) or its
 //              run-time range (IMAGE_BASE + body offset) is taken as such; space 'notation' or 'runtime' says which
 //              for any other address (a function the lab names below the image, as its memcpy); entry and stops are
@@ -17,8 +17,17 @@
 //              patched build's hook rule (PatchHooked) is not reached there either. A stop counts at the call's own
 //              level only (a stand-in's own native calls do not stop at it)
 //     regs     {d0, d1, d2, d3, a0, a1, a2, a3}: the entry registers (the others are the harness's: sp, pc, mdr the
-//              CALL's, psw 0 so no interrupt is taken, d2 d3 a2 a3 default to the lab's markers 0x22222222 ...)
-//     stack    words stored from the harness stack's (4,sp) up before the CALL: at the callee's entry they are at
+//              CALL's, d2 d3 a2 a3 default to the lab's markers 0x22222222 ..., psw at a debug stop 0, so that no
+//              interrupt is taken, and between ticks the lab task's 0x0f00 (H-TASKPSW, src/lab/kernel.mjs), as for
+//              the lab's own calls: a pending interrupt can be taken inside the call there)
+//     sp       "scratch+OFF": the CALL's sp in the call's own scratch (a frame the call allocates in the lab's data
+//              ring and puts back), in place of the harness stack top: word-aligned, OFF at least the frame's size
+//              (the CALL's stores below it) and room above it for the return address and the stack words; the
+//              return is checked against it. A free address is refused (its bytes would stay written); the
+//              callee's own frames below OFF are the caller's to size: they write the ring below the scratch
+//     mdr      a word (or a scratch reference) put in mdr after the trampoline's CALL wrote the return address
+//              there, at the entry: what code that reads mdr sees; a retf returns to it, not to the trampoline
+//     stack    words stored from the CALL's (4,sp) up before the CALL: at the callee's entry they are at
 //              (size+4, sp), (size+8, sp), ... (size: the frame's)
 //     frame    [mask, size]: the CALL's register mask and frame size; default the one every CALL d16 / d32 of fn in
 //              the image uses (HLE.frame), refused when its call sites use several or none
@@ -55,7 +64,8 @@
 // refused before the call (BadRequest, the range named), so the session goes on; a callee that reaches one answers UnloadedCode, its detail
 // with restored false: every later run or write of the session fails (HostStopped).
 import { BadRequest, num, addr, word, count, list, dict } from './protocol.mjs';
-import { regsHex, hex8, REGS } from './regs.mjs';
+import { regsHex, REGS } from './regs.mjs';
+import { hex8 } from '../util/hex.mjs';
 import { IMAGE_BASE, IMAGE_END } from '../fw/model.mjs';
 import { CALLER, RETURN, ISR_SP, SP as SP_TOP, DATA, DATA_END, BASE, runtime, disasm, BUILTIN_STUBS } from '../lab/hle.mjs';
 import { LabError } from '../lab/errors.mjs';
@@ -69,11 +79,24 @@ const REF = /^\s*scratch\s*(?:\+\s*(0x[0-9a-f]+|[0-9]+)\s*)?$/i;
 const HEXRE = /^(?:[0-9a-fA-F]{2})*$/;
 export class CallLimit extends Error { constructor(m, detail) { super(m); this.name = 'CallLimit'; this.detail = detail; } }
 export class CallFault extends Error { constructor(m, detail) { super(m); this.name = 'CallFault'; this.detail = detail; } }
-// The lab hooks a call at a debug stop lets answer, besides the builtins memset and memcpy (memory only): prop_get, the
-// property read (src/lab/display.mjs and menu.mjs _prop: it answers from the property map or runs the read natively,
-// and changes only its own logs of the reads, which the run does not read back, and the return trampoline the call
-// puts back)
-export const AT_STOP_HOOKS = new Set(['prop_get']);
+// The lab hooks a call at a debug stop lets answer, besides the builtins memset and memcpy (memory only), each a pure
+// function of its arguments and memory that changes no stand-in's state (D, read 2026-12-13):
+//   prop_get   the property read (src/lab/display.mjs and menu.mjs _prop: it answers from the property map or runs the
+//              read natively, and changes only its own logs of the reads, which the run does not read back, and the
+//              return trampoline the call puts back)
+//   printf_x, printf_d, puts, puts2   the kernel's prints (src/lab/rtos.mjs _print): read the string at a0, append
+//              ['print', ...] to the kernel's event log, return with nothing written
+//   errlog     the error log (rtos.mjs _errlog): reads d0, d1 and six stack words, appends to the kernel's error and
+//              event logs, returns with nothing written (at a stop a level 1 report too, which otherwise runs on
+//              natively and leaves its record: rtos.mjs native_report)
+//   clk_ctrl   the clock control (rtos.mjs _clk_ctrl): appends to the event log, answers 0 whatever its arguments
+// The kernel's two logs are read back by the run (a step's checks fail on an unexpected error-log entry, the bring-up
+// counts its prints), so at a stop the call takes their new entries into its answer (prints, errlog) and cuts the logs
+// back to where they were. Refused (CallHooked) are the others: the RTOS calls and S-HEAP (they move queues, flags,
+// the heap), the observers (pass hooks: they record the GUI's and the camera's state the session reads), the
+// stand-ins of devices and the camera application, and K-CRT-134D and S-LOG (their logs are the stand-ins' own, which
+// this call does not cut back).
+export const AT_STOP_HOOKS = new Set(['prop_get', 'printf_x', 'printf_d', 'puts', 'puts2', 'errlog', 'clk_ctrl']);
 export class CallHooked extends Error { constructor(m, detail) { super(m); this.name = 'CallHooked'; this.detail = detail; } }
 
 // A value that may name the scratch: {off} (resolved once the scratch is placed) or a number (u32 / address).
@@ -115,11 +138,18 @@ export function callSpec(q) {
   if (scratch > SCRATCH_MAX) throw new BadRequest(`scratch: ${scratch} bytes is over ${SCRATCH_MAX} (the lab's data ring is shared with the session's own messages)`);
   const regs = {};
   for (const [k, v] of Object.entries(absent(q.regs) ? {} : dict(q.regs, 'regs'))) {
-    if (!CALL_REGS.includes(k)) throw new BadRequest(`regs: ${JSON.stringify(k)} is not one of ${CALL_REGS.join(', ')} (sp, pc and mdr are the harness's and the CALL's, psw 0)`);
+    if (!CALL_REGS.includes(k)) throw new BadRequest(`regs: ${JSON.stringify(k)} is not one of ${CALL_REGS.join(', ')} (pc is the trampoline's, psw the harness's; sp and mdr are fields of their own)`);
     regs[k] = valueOrRef(v, `regs.${k}`, 'word');
   }
   const stack = absent(q.stack) ? [] : list(q.stack, 'stack').map((v, i) => valueOrRef(v, `stack[${i}]`, 'word'));
   if (stack.length > STACK_MAX) throw new BadRequest(`stack: ${stack.length} words is over ${STACK_MAX}`);
+  let sp = null;
+  if (!absent(q.sp)) {
+    if (typeof q.sp !== 'string' || !REF.test(q.sp)) throw new BadRequest(`sp: a scratch reference ("scratch+OFF": a frame in the call's own scratch, put back after it), got ${JSON.stringify(q.sp)}: a free address would leave the frame's bytes written`);
+    sp = valueOrRef(q.sp, 'sp', 'word');
+    if (sp.off % 4) throw new BadRequest(`sp: scratch+${sp.off} is not word-aligned (the CALL stores the return address as a word at (0,sp))`);
+  }
+  const mdr = absent(q.mdr) ? null : valueOrRef(q.mdr, 'mdr', 'word');
   let frame = null;
   if (!absent(q.frame)) {
     const f = list(q.frame, 'frame');
@@ -146,24 +176,26 @@ export function callSpec(q) {
     if (!scratch) throw new BadRequest(`${r.what}: "scratch" without a scratch size`);
     if (r.off + len > scratch || (!ptr && len === 0 && r.off >= scratch)) throw new BadRequest(`${r.what}: scratch+${r.off} (${len} bytes) is outside the ${scratch} bytes of scratch`);
   };
-  for (const v of [...Object.values(regs), ...stack]) inside(v, 0, true);
+  for (const v of [...Object.values(regs), ...stack, ...(mdr !== null ? [mdr] : [])]) inside(v, 0, true);
+  if (sp !== null) inside(sp, 4 + 4 * stack.length, false);          // the return address at (0,sp), stack words above
   for (const m of mem) { inside(m.at, m.len, false); if (m.word !== undefined) inside(m.word, 0, true); }
   for (const r of read) inside(r.at, r.len, false);
-  return { target, entry, stops, regs, stack, frame, mem, read, restore: q.restore === true, limit, scratch };
+  return { target, entry, stops, regs, sp, mdr, stack, frame, mem, read, restore: q.restore === true, limit, scratch };
 }
 
 const le4 = (v) => Uint8Array.of(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
 const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 
 // Run spec (callSpec's) on the session's lab between ticks; dbg: the live route's attached Debugger. atStop: at a
-// debug breakpoint's stop inside a tick (live.mjs), where the lab is inside calls of its own: the CPU's whole context
-// (machine cpuContext) and the harness stack under SP_TOP, which holds the lab's own live frames there, are put back
-// too, and the call ends before any lab hook but the builtins memset and memcpy answers (CallHooked): a stand-in's
-// state is in the middle of the tick, so none may run.
-export function runCall(lab, dbg, spec, { atStop = false } = {}) {
+// debug stop inside a tick (live.mjs: a breakpoint's or a watchpoint's), where the lab is inside calls of its own: the
+// CPU's whole context (machine cpuContext) and the harness stack under SP_TOP, which holds the lab's own live frames
+// there, are put back too, and the call ends before any lab hook but the builtins memset and memcpy and AT_STOP_HOOKS
+// answers (CallHooked): a stand-in's state is in the middle of the tick, so none may run.
+// cap: a caller of this module's own (src/debug/settext.mjs) may give the machine a higher insn limit for the call.
+export function runCall(lab, dbg, spec, { atStop = false, cap: raised = null } = {}) {
   const sim = lab.sim, m = sim.m, { target, limit } = spec, fn = target.notation;
   if (!atStop && (lab.call_depth ?? 0) !== 0) throw new BadRequest('call: the lab is inside a call of its own');
-  const cap = m.insnLimit();
+  const own = m.insnLimit(), cap = own && raised !== null ? Math.max(own, raised) : own;
   if (!cap) throw new BadRequest('call: the machine has no insn limit to bound the call by');
   if (limit > cap) throw new BadRequest(`limit: ${limit} is over the machine's insn limit ${cap}`);
   // S-STALERAM: a fn, an entry or a stop the fetch guard would refuse, refused before the call stops the machine
@@ -181,13 +213,16 @@ export function runCall(lab, dbg, spec, { atStop = false } = {}) {
       throw new BadRequest(`fn ${hex8(fn)}: ${e.message.replace(/; pass frame=$/, '')}: give frame [mask, size]`);
     }
   }
+  if (spec.sp && spec.sp.off < frame[1]) throw new BadRequest(`sp: scratch+${spec.sp.off} leaves no room below it for the CALL's frame of ${frame[1]} bytes inside the scratch`);
   const saved = m.getRegs().slice(), labRegs = [16, 17, 18, 19].map((n) => m.getReg(n)), ctx = atStop ? m.cpuContext() : null;
-  const keep = { stats: sim.stats, observer: sim.observer, stub: lab.stubObserver, debug: sim.debug, bps: [...sim.breakpoints], data: lab.data };
+  const keep = { stats: sim.stats, observer: sim.observer, stub: lab.stubObserver, debug: sim.debug, bps: [...sim.breakpoints], data: lab.data, interleave: m.cores ? m.cores.interleave : false };
+  if (m.cores) m.cores.interleave = false;
   const n0 = lab.log.length, ev0 = lab.kernel?.events.length ?? 0, err0 = lab.kernel?.errors.length ?? 0, k0 = m.stderrCount();
   const undo = [];                   // [address, bytes]: put back last first
   const keepBytes = (a, n) => { if (n) undo.push([a >>> 0, dbg.read(a >>> 0, n)]); };
   if (spec.scratch && typeof lab.alloc !== 'function') throw new BadRequest('scratch: this lab has no data ring');
-  keepBytes(CALLER, 8); keepBytes(RETURN, 16); keepBytes(SP_TOP + 4, 4 * spec.stack.length);
+  keepBytes(CALLER, 8); keepBytes(RETURN, 16);
+  if (!spec.sp) keepBytes(SP_TOP + 4, 4 * spec.stack.length);          // (a given sp's stack words are in the scratch)
   if (atStop) keepBytes(ISR_SP, SP_TOP - ISR_SP + 4);   // the harness stack, the lab's own call frame at SP_TOP among it
   let base = null;
   const val = (v) => (typeof v === 'number' ? v : base + v.off) >>> 0;
@@ -199,6 +234,9 @@ export function runCall(lab, dbg, spec, { atStop = false } = {}) {
   const guard = atStop ? new Set([...lab.hooks].filter(([pc, h]) => !BUILTIN_STUBS.includes(h[0]) && !AT_STOP_HOOKS.has(h[1]) && !ends?.has(pc) && !inHarness(pc)).map(([pc]) => pc)) : null;
   const callEnds = guard ? new Set([...(ends ?? []), ...guard]) : ends;
   sim.stats = null; sim.observer = null; lab.stubObserver = null; sim.debug = null;
+  if (cap !== own) m.setInsnLimit(cap);
+  const reports = lab.kernel?.native_report;
+  if (atStop && lab.kernel) lab.kernel.native_report = false;
   let failure = null, result = null, thrown = null;
   try {
     if (spec.scratch) {                                // OsdLab.alloc's placement, its bytes kept first
@@ -217,10 +255,17 @@ export function runCall(lab, dbg, spec, { atStop = false } = {}) {
     const regs = Object.fromEntries(Object.entries(spec.regs).map(([k, v]) => [k, val(v)]));
     const stack = spec.stack.length ? new Uint8Array(4 * spec.stack.length) : null;
     spec.stack.forEach((v, i) => stack.set(le4(val(v)), 4 * i));
-    try { result = lab.call(spec.entry?.notation ?? fn, { ...regs, insns: start }, stack, frame, limit, callEnds); } catch (e) {
+    // at a stop the firmware may stand in a section it runs with interrupts off (the kernel's lock) with a request
+    // pending: psw 0, or the call would take it there and leave its handler's work behind. Between ticks the psw is
+    // HLE.call_psw's: a call that wakes a task hands its PSW to it (H-TASKPSW).
+    // under machine time the call's instructions move no lab time (H-LABWAIT, src/lab/kernel.mjs): a debugger's probe
+    // stands outside the session's timeline, so the run after it is the run without it (its writes aside)
+    const held = m.machineTime ? m.timeHold(true) : false;
+    const callAt = spec.sp ? [CALLER, val(spec.sp)] : null, after = spec.mdr !== null ? { mdr: val(spec.mdr) } : null;
+    try { result = lab.call(spec.entry?.notation ?? fn, { ...regs, ...(atStop ? { psw: 0 } : {}), insns: start }, stack, frame, limit, callEnds, callAt, after); } catch (e) {
       if (!(e instanceof LabError)) throw e;
       failure = e;
-    }
+    } finally { if (m.machineTime) m.timeHold(held); }
     const now = m.getRegs(), steps = now[15] - start, pc = hex8(now[9]);
     const regsNow = () => regsHex(Object.fromEntries(REGS.slice(0, 15).map((k, i) => [k, now[i]])));     // insns aside
     out.steps = steps;
@@ -231,6 +276,8 @@ export function runCall(lab, dbg, spec, { atStop = false } = {}) {
       out.prints = lab.kernel.events.slice(ev0).filter((e) => e[0] === 'print').map((e) => e[2].trim());
       out.errlog = lab.kernel.errors.slice(err0).map(([c, , , caller]) => [hex8(c), caller]);
     }
+    // at a stop the kernel's logs go back to where they were (AT_STOP_HOOKS): the step that stopped reads them
+    if (atStop && lab.kernel) { lab.kernel.events.length = ev0; lab.kernel.errors.length = err0; }
     out.reads = spec.read.map((r) => ({ addr: hex8(val(r.at)), hex: toHex(dbg.read(val(r.at), r.len)) }));
     if (failure) {
       const st = m.lastStop(), detail = { pc, steps, stubs: out.stubs, reads: out.reads, stderr: m.stderrFrom(k0).lines };
@@ -267,6 +314,9 @@ export function runCall(lab, dbg, spec, { atStop = false } = {}) {
     out.stderr = m.stderrFrom(k0).lines;
     return out;
   } catch (e) { thrown = e; throw e; } finally {
+    if (cap !== own && m.failed() === null) m.setInsnLimit(own);
+    if (atStop && lab.kernel) lab.kernel.native_report = reports;
+    if (m.cores) m.cores.interleave = keep.interleave;
     sim.stats = keep.stats; sim.observer = keep.observer; lab.stubObserver = keep.stub; sim.debug = keep.debug;
     // the ring goes back to where it was unless a stand-in allocated from it during the call (its block may be in use)
     if (base !== null && lab.data === base + spec.scratch) lab.data = keep.data;

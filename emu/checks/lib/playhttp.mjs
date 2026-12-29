@@ -1,20 +1,20 @@
-// The play tests' player client (Play, TerminalPlay, nav_run, png_rgb), on node: bin/play.mjs as a
+// The play tests' player client (Play, png_rgb), on node: bin/play.mjs as a
 // child process driven over HTTP only. Async throughout (node has no synchronous
 // HTTP client); node:http with agent false, a connection per request, JSON both ways. Its failures are LabErrors
 // (RuntimeError, URLError, TimeoutError, AssertionError), which a test reports as 'name: message'.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { REPO } from './env.mjs';
+import { testCards } from './cardenv.mjs';
 import { LabError, RuntimeError, ValueError, AssertionError } from '../../src/lab/errors.mjs';
 import { show } from '../../src/util/show.mjs';
 
 export const OUT = process.env.OM_CHECK_OUT ? path.resolve(process.env.OM_CHECK_OUT) : path.join(REPO, 'emu/out/checks/js/manual');
 export const PLAY = path.join(REPO, 'emu/bin/play.mjs');
-export const NAV = path.join(REPO, 'emu/bin/nav.mjs');
-export const RCWRAP = path.join(REPO, 'emu/checks/lib/rcwrap.mjs');
 export class URLError extends LabError {}
 export class TimeoutError extends LabError {}
 export const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
@@ -45,22 +45,27 @@ export function request(base, method, p, { headers = {}, data = null, timeout = 
 const text = (b) => Buffer.from(b).toString('utf8');
 
 // A child's exit status: the code, or minus the signal number.
-const SIGNUM = { SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGUSR2: 12, SIGTERM: 15, SIGABRT: 6, SIGSEGV: 11 };
-function rcOf(code, signal) { return code !== null ? code : signal ? -(SIGNUM[signal] ?? 0) : null; }
+function rcOf(code, signal) { return code !== null ? code : signal ? -(os.constants.signals[signal] ?? 0) : null; }
+
+// Start-up wait predicate for Play.init: stays false while booting or replaying (including across a power cycle).
+export const startupReady = (s) => !s.replaying && !['starting', 'replaying'].includes(s.phase);
 
 // play.mjs as a subprocess; inputs over HTTP. Play.open(tag, args, {wait, env, nvramFromEnv}) starts one;
 // withPlay(tag, args, fn) runs fn with it and closes it in finally. The child keeps no state between sessions
 // (--nvram off: a blank camera, whatever the host's own kept state, host/nvram.mjs) unless args name --nvram or
 // --replay (whose log decides, src/lab/player.mjs), or nvramFromEnv leaves the choice to OM_EMU_NVRAM in its env (the
-// test of that override).
+// test of that override). The card is a blank one the same way, by OM_EMU_CARD=off in the child's environment (not its
+// arguments, which name the golden child traces, checks/lib/childtrace.mjs), unless opts.env names one of the test's own
+// (cardenv.mjs: the caller's cards never enter) or cardFromEnv leaves the choice to env and the default
+// (test/test_cardkeep.mjs).
 export class Play {
   static async open(tag, args = [], opts = {}) {
     const pl = new this(tag, opts);
     await pl.init(args, opts);
     return pl;
   }
-  constructor(tag, { env = null, nvramFromEnv = false } = {}) {
-    this.env = env;
+  constructor(tag, { env = null, nvramFromEnv = false, cardFromEnv = false } = {}) {
+    this.env = cardFromEnv ? env : testCards(env);
     this.nvramFromEnv = nvramFromEnv;
     this.tag = tag;
     this.out = path.join(OUT, tag);
@@ -80,7 +85,8 @@ export class Play {
       throw new RuntimeError(`${this.tag}: play printed no URL: ${show(this.lines.slice(-10))}`);
     }
     [this.base, this.port, this.token] = [url[1], Number(url[2]), url[3]];
-    if (wait) await this.wait_phase((s) => !['starting', 'replaying'].includes(s.phase), 300);
+    // (a player that does not get there is stopped: its caller has no handle to it)
+    if (wait) try { await this.wait_phase(startupReady, 300); } catch (e) { await this.kill(); throw e; }
   }
   start(cmd) {
     this.p = spawn(cmd[0], cmd.slice(1), { cwd: REPO, env: this.env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -104,7 +110,7 @@ export class Play {
         for (const l of ls) { this.lines.push(l.replace(/\s+$/, '')); for (const w of this.waiters) w(); }
       });
       s.on('error', () => {});
-      s.on('end', () => { if (part) this.lines.push(part.replace(/\s+$/, '')); part = ''; for (const w of this.waiters) w(); this.ended = (this.ended ?? 0) + 1; });
+      s.on('end', () => { if (part) this.lines.push(part.replace(/\s+$/, '')); part = ''; this.ended = (this.ended ?? 0) + 1; for (const w of this.waiters) w(); });
     }
   }
   // The first stdout line with the URL, within t seconds (null: none, or the output ended).
@@ -209,72 +215,6 @@ export async function withPlay(tag, args, fn, opts = {}) {
   try { return await fn(pl); } finally { await pl.close(); }
 }
 
-// play.mjs in a terminal of its own (TerminalPlay): `script` gives it a pty as its
-// controlling terminal (sh -c as the session leader), rcwrap.mjs (SIGHUP ignored) runs play.mjs in the terminal's
-// foreground process group and writes its exit status (and pid) to RCFILE. hang_up() kills script, which closes the
-// pty's master side: the kernel sends SIGHUP to the session leader, which exits, and then to the foreground group, as
-// closing a terminal window does.
-export class TerminalPlay extends Play {
-  start(cmd) {
-    this.rcfile = path.join(this.out, '.rcwrap');
-    // not `exec`: the shell stays the session leader, takes the hang-up's SIGHUP and exits, and the kernel then sends
-    // SIGHUP to the terminal's foreground process group (rcwrap, which ignores it, and play.mjs): with rcwrap as
-    // the session leader the hang-up reaches only rcwrap (X). '; true' keeps sh from exec'ing it.
-    const inner = [process.execPath, RCWRAP, this.rcfile, ...cmd].map(shq).join(' ') + '; true';
-    // util-linux script runs `$SHELL -c inner`; BSD script (macOS) runs its command words, so sh -c is named there.
-    // BSD script refuses a socket (node's 'pipe', and macOS FIFOs) as stdin, so it gets /dev/null: its EOF reaches the
-    // pty as ^D, which nothing in the terminal reads (play.mjs takes no terminal input).
-    const bsd = process.platform !== 'linux';
-    const argv = bsd ? ['-qeF', '/dev/null', '/bin/sh', '-c', inner] : ['-qfec', inner, '/dev/null'];
-    const stdin = bsd ? 'ignore' : 'pipe';
-    this.p = spawn('script', argv, { cwd: REPO, env: { ...(this.env ?? process.env), SHELL: '/bin/sh' }, stdio: [stdin, 'pipe', 'pipe'] });
-    this.attach([this.p.stdout, this.p.stderr]);
-    this.p.stdin?.on('error', () => {});
-    this.trackExit();
-    this.serverRc = undefined;
-  }
-  // the play.mjs process inside the terminal (rcwrap writes its pid first)
-  async serverPid(timeout = 10) {
-    const t0 = monotonic();
-    for (;;) {
-      try { const m = /^pid (\d+)$/m.exec(fs.readFileSync(this.rcfile, 'utf8')); if (m) return Number(m[1]); } catch { /* not yet */ }
-      if (monotonic() - t0 > timeout) return null;
-      await sleep(0.02);
-    }
-  }
-  async hang_up() {
-    await sleep(0.3);
-    try { this.p.kill('SIGKILL'); } catch { /* gone */ }
-  }
-  // the server's exit status from rcwrap, within timeout seconds (null: none)
-  async serverWait(timeout) {
-    const t0 = monotonic();
-    for (;;) {
-      try { const m = /^rc (-?\d+)$/m.exec(fs.readFileSync(this.rcfile, 'utf8')); if (m) return Number(m[1]); } catch { /* not yet */ }
-      if (monotonic() - t0 > timeout) return null;
-      await sleep(0.02);
-    }
-  }
-}
-const shq = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
-
-// nav.mjs --time --png each --out OUT/nav-<tag> --tag tag ARGS SCRIPT: its session.json
-export function nav_run(tag, script, ...args) {
-  const out = path.join(OUT, `nav-${tag}`);
-  rmtree(out);
-  const cmd = [NAV, '--time', '--png', 'each', '--out', out, '--tag', tag, ...args, script];
-  return new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, cmd, { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] });
-    let err = '';
-    p.stdout.on('data', () => {});
-    p.stderr.on('data', (d) => { err += d; });
-    p.on('close', (code) => {
-      if (code) reject(new RuntimeError(`nav ${tag}: ${err.slice(-800)}`));
-      else resolve(JSON.parse(fs.readFileSync(path.join(out, 'session.json'), 'utf8')));
-    });
-  });
-}
-
 // RGB rows of a PNG with filter type 0 on every row: [w, h, rgb bytes]
 export function png_rgb(data) {
   const sig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -296,7 +236,3 @@ export function png_rgb(data) {
   for (let r = 0; r < h; r++) rgb.set(raw.subarray(r * stride + 1, (r + 1) * stride), r * 3 * w);
   return [w, h, rgb];
 }
-
-// the children of pid (any command: the "no child process" rule) and whether pid is
-// alive, on any POSIX host (checks/lib/procs.mjs)
-export { children, alive } from './procs.mjs';

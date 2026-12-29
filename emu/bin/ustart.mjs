@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The firmware's start tasks and the conditions they wait for (docs/hle-gaps.md 4.6.3; E143 only), and the start
+// The firmware's start tasks and the conditions they wait for (docs/hle-gaps/4.6.md 4.6.3; E143 only), and the start
 // probe: each start task run natively from the state the lab's reset path leaves, as far as it goes. Off by default:
 // no session runs it (this tool and test/test_ustart.mjs do); it is a tool's module and not the lab's, so that its
 // addresses, which no other body needs, are none of the port's literals (bin/port.mjs reads src/). Addresses are
@@ -50,7 +50,6 @@
 // without a timeout (the wrapper's call and the call chain), a timed wait that 5000 ticks do not end, a spin, or the
 // task's own end. The first condition granted is the task's first stop in the lab as it is. A known condition that
 // holds while the task sleeps on it for 5000 ticks is the probe's misreading, a StartProbeError, not a stop.
-import { fileURLToPath } from 'node:url';
 import { FirmwareError, disasm, runtime } from '../src/lab/hle.mjs';
 import * as K from '../src/lab/kernel.mjs';
 import { RTOS, ERRLOG, PRINTS } from '../src/lab/rtos.mjs';
@@ -58,6 +57,7 @@ import { PlayLab } from '../src/lab/play.mjs';
 import { STUB } from '../src/lab/display.mjs';
 import { MODEL, ON_LAB_MODEL } from '../src/fw/model.mjs';
 import { pack } from '../src/util/bytes.mjs';
+import { mainUrl } from '../host/ismain.mjs';
 
 export class StartProbeError extends FirmwareError {}
 
@@ -126,7 +126,9 @@ export class StartProbe {
   // env: the lab's (rom, resBlock, createHash, ...)
   constructor(env) {
     if (!ON_LAB_MODEL) throw new StartProbeError(`the start probe reads E143's addresses only, not ${MODEL}'s`);
-    this.env = env;
+    // a reverse-engineering run: --cpu-faults strict unless env says otherwise, so a task stops where the firmware
+    // relies on an unspecified result (USRSTART3's divide by 0 at 0x50578db0) rather than run on with an assumption
+    this.env = { cpuFaults: 'strict', ...env };
     this.S = START_E143;
   }
   // the start tasks (all, or those named), each in a lab of its own: [record]. before: functions (their addresses)
@@ -338,7 +340,7 @@ export function recordLines(r) {
   return out;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (import.meta.url === mainUrl()) {
   const { loadImage, loadBlock, loadNand, createHash } = await import('../checks/lib/env.mjs');
   const args = process.argv.slice(2), names = [];
   let before = [], json = false;

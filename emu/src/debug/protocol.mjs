@@ -14,7 +14,7 @@
 // first); after abort every op fails with Aborted until the next load; while a budget / maxMs continue is paused, every
 // op that changes the machine or its run is refused until resume, halt or abort (break, step, cont, watch, snapshot,
 // restore, reset, setRegs, setReg, write, cpuStore, lab but lab {time}, an exec trace and trace {off}); the reads
-// (regs, reg, read, stack, stderr, watchLog, stats, disasm, lab {time}) and mmio and irq traces are allowed. Requests
+// (regs, reg, read, stack, stderr, watchLog, breakpoints, watchpoints, stats, disasm, lab {time}) and mmio, irq and vsc traces are allowed. Requests
 // are handled one at a time: a cont or resume without budget or maxMs runs until a stop, a fault or the insn limit, and
 // no later request (abort included) is read meanwhile, so give maxMs (or a budget) to keep control; halt and abort end
 // a paused continue between slices, they cannot interrupt a running one.
@@ -26,22 +26,24 @@
 //   load {image?, insnLimit?, mutant?, oneInsn?}      a fresh standalone machine (the image: the host's default)
 //   reset {regs?}  regs  setRegs {regs}  reg {name}  setReg {name, value}
 //   read {addr, size} -> {hex}   write {addr, hex}   cpuStore {addr, value, stub?} -> {regs}
-//   break {pcs}   cont {stops?, budget?, maxMs?}   resume {budget?, maxMs?}   halt   abort   step {n?}
+//   break {pcs}   breakpoints -> {pcs}   cont {stops?, budget?, maxMs?}   resume {budget?, maxMs?}   halt   abort   step {n?}
 //     cont, resume, halt and step answer {stop: break|watch|fault|limit|paused|halt, regs, fault?, watch?, stderr,
 //     stderrDropped?} (stderr: the lines the run wrote, the last 1,000 of them; stderrDropped: how many it wrote
 //     before those); halt ends a paused continue where it paused (stop 'halt'), the machine runnable
-//   watch {list: [{id?, addr|lo, len|hi, kind: r|w|rw, action: stop|log}]}
+//   watch {list: [{id?, addr|lo, len|hi, kind: r|w|rw, action: stop|log}]}   watchpoints -> {list}
 //   watchLog {limit?} -> {entries, more, dropped}   the oldest logged hits, at most limit (default 100,000), taken
 //     off the log; more: the entries still in it; dropped: the hits lost since the last watchLog (the log keeps at
 //     least the newest 100,000: at 200,000 it drops the oldest half); on a lab session each entry also has lab_ns (the
 //     lab clock at the hit) and n (its number since attach, the dropped hits counted)
 //     a watch stop's 'watch' and each watchLog entry: {id, kind (a number: 1 r, 2 w, 3 rw, mem.mjs's mask), addr, hit,
-//     size, dir, value, pc, insns}
-//   trace {exec?, mmio?, irq?, mode: native|one-insn, format: qemu|jsonl, from?, to?, filter?} or {off: true} -> {files}
-//     filter: {exec?: {from?, to?, pcs?}, mmio?: {from?, to?, dir?: r|w}, irq?: {kind?: presented|accepted, irqs?}}
+//     size, dir, value, pc, insns, core (on a machine with the cores option)}
+//   trace {exec?, mmio?, irq?, vsc?, mode: native|one-insn, format: qemu|jsonl, from?, to?, filter?} or {off: true} -> {files}
+//     filter: {exec?: {from?, to?, pcs?}, mmio?: {from?, to?, dir?: r|w}, irq?: {kind?: presented|accepted, irqs?},
+//       vsc?: {changed?: bool, channels?, regs?}}
 //     keeps the lines of those instructions (a pc range [from, to), a pc list), accesses (overlapping [from, to), one
 //     direction) and interrupts (one kind; a list of IRQ numbers keeps presentations only); the top-level from and to
-//     are the exec filter's
+//     are the exec filter's; vsc keeps the display controller's register stores: those that changed the register, of
+//     these channels, of these registers (the firmware's names, or offsets as numbers)
 //     a key given again replaces that trace (its file closed, then the new file truncated: a trace restarted on its
 //     own file starts empty); keys naming one file share it (lines interleaved); a file a running trace
 //     keeps writing is refused; a failed request changes no file and no trace
@@ -62,8 +64,9 @@
 //   an exec trace's jsonl record carries pc, op, sp, d0-d3, a0-a3, mdr, psw and insns (its QEMU line the first seven)
 import { A } from '../fw/model.mjs';
 import { Debugger } from './debugger.mjs';
-import { regsHex, hex8 } from './regs.mjs';
-import { execLine, mmioLine, mmioPcLine, irqLine, jsonLine } from './trace.mjs';
+import { regsHex } from './regs.mjs';
+import { hex8 } from '../util/hex.mjs';
+import { execLine, mmioLine, mmioPcLine, irqLine, vscLine, jsonLine } from './trace.mjs';
 
 const WATCH_LOG_LIMIT = 100000;                  // watchLog's entries per response by default (about 13 MB of JSON)
 export class BadRequest extends Error { constructor(m) { super(m); this.name = 'BadRequest'; } }
@@ -96,7 +99,6 @@ function end(v, what) {
   if (x < 0 || x > 0x100000000) throw new BadRequest(`${what}: ${JSON.stringify(v)} is not a range end in 0..0x100000000`);
   return x;
 }
-const opt = (v, what, d) => absent(v) ? d : num(v, what);
 const optAddr = (v, what, d) => absent(v) ? d : addr(v, what);
 const optCount = (v, what, d, min = 0) => absent(v) ? d : count(v, what, min);
 const optEnd = (v, what) => absent(v) ? null : end(v, what);
@@ -175,6 +177,7 @@ export class Protocol {
         return { regs: regsHex(this._need().cpuStore(a, v, stub)) };
       }
       case 'break': { const pcs = pcList(q.pcs ?? [], 'pcs'); return { pcs: this._need().breakpoints(pcs).map(hex8) }; }
+      case 'breakpoints': return { pcs: this._need().getBreakpoints().map(hex8) };
       case 'cont': {
         const stops = absent(q.stops) ? undefined : pcList(q.stops, 'stops'), run = runLimits(q);
         return outcome(this._need().cont({ ...(stops ? { stops } : {}), ...run }));
@@ -184,6 +187,7 @@ export class Protocol {
       case 'abort': this._need().abort(); return {};
       case 'step': { const n = optCount(q.n, 'n', 1, 1); return outcome(this._need().step(n)); }
       case 'watch': { const ws = watchList(q.list ?? []); this._need().watch(ws); return { count: ws.length }; }
+      case 'watchpoints': return { list: this._need().getWatchpoints().map((w) => ({ id: w.id, addr: hex8(w.lo), len: w.len, kind: w.kind, action: w.action })) };
       case 'watchLog': {
         const d = this._need(), entries = d.watchLog(optCount(q.limit, 'limit', WATCH_LOG_LIMIT)), st = d.watchLogState();
         return { entries: entries.map((r) => ({ ...r, addr: hex8(r.addr), hit: hex8(r.hit), value: hex8(r.value), pc: hex8(r.pc) })), more: st.kept, dropped: st.dropped };
@@ -217,16 +221,17 @@ export class Protocol {
   }
   _trace(q) {
     const d = this._need(), H = this.host;
-    const SET = { exec: (f, o) => d.traceExec(f, o), mmio: (f, o) => d.traceMmio(f, o), irq: (f, o) => d.traceIrq(f, o) };
+    const SET = { exec: (f, o) => d.traceExec(f, o), mmio: (f, o) => d.traceMmio(f, o), irq: (f, o) => d.traceIrq(f, o), vsc: (f, o) => d.traceVsc(f, o) };
     if (q.off) { for (const k in SET) SET[k](null); this._closeSinks(); this.traces = {}; return {}; }
     const format = q.format ?? 'qemu';
     if (format !== 'qemu' && format !== 'jsonl') throw new BadRequest('trace format: qemu or jsonl');
-    const keys = ['exec', 'mmio', 'irq'].filter((k) => q[k]);
+    const keys = ['exec', 'mmio', 'irq', 'vsc'].filter((k) => q[k]);
     if (keys.length && !H.openSink) throw new BadRequest('trace: this host writes no trace files');
     const opts = traceFilters(q);
     const LINE = { exec: format === 'qemu' ? execLine : (r) => jsonLine('exec', r),
       mmio: format === 'qemu' ? (q.pc === false ? mmioLine : mmioPcLine) : (r) => jsonLine('mmio', r),
-      irq: format === 'qemu' ? irqLine : (r) => jsonLine('irq', r) };
+      irq: format === 'qemu' ? irqLine : (r) => jsonLine('irq', r),
+      vsc: format === 'qemu' ? vscLine : (r) => jsonLine('vsc', r) };
     // A request changes nothing unless all of it succeeds: a file another trace keeps writing (one this request does
     // not replace) is refused first; then the hooks are set (a refused one, e.g. mode 'one-insn' without oneInsn, has
     // opened no file); then each file is opened once, without truncating it (host.openSink's prepare: a failure removes
@@ -282,23 +287,30 @@ const runLimits = (q) => ({ budget: optCount(q.budget, 'budget', Infinity, 1), m
 export function watchList(v) {
   return list(v, 'list').map((w, i) => {
     dict(w, `list[${i}]`);
-    const lo = addr(w.lo ?? w.addr, 'lo');
-    return { id: w.id ?? i, lo, hi: w.hi !== undefined ? end(w.hi, 'hi') : lo + count(w.len ?? 1, 'len', 1), kind: w.kind ?? 'w', action: w.action ?? 'stop' };
+    const lo = addr(w.lo ?? w.addr, 'lo'), hi = w.hi !== undefined ? end(w.hi, 'hi') : lo + count(w.len ?? 1, 'len', 1);
+    if (hi <= lo || hi > 2 ** 32) throw new BadRequest(`list[${i}]: ${hex8(lo)}..: the range is empty or runs past 32 bits`);
+    return { id: w.id ?? i, lo, hi, kind: w.kind ?? 'w', action: w.action ?? 'stop' };
   });
 }
-// trace's options per kind: {exec: {mode, from, to, pcs}, mmio: {from, to, dir}, irq: {kind, irqs}} (null: no filter).
+// trace's options per kind: {exec: {mode, from, to, pcs}, mmio: {from, to, dir}, irq: {kind, irqs}, vsc: {changed,
+// channels, regs}} (null: no filter).
 function traceFilters(q) {
   const f = absent(q.filter) ? {} : dict(q.filter, 'filter');
-  for (const k of Object.keys(f)) if (!['exec', 'mmio', 'irq'].includes(k)) throw new BadRequest(`filter: ${JSON.stringify(k)} is not exec, mmio or irq`);
+  for (const k of Object.keys(f)) if (!['exec', 'mmio', 'irq', 'vsc'].includes(k)) throw new BadRequest(`filter: ${JSON.stringify(k)} is not exec, mmio, irq or vsc`);
   const part = (k) => absent(f[k]) ? {} : dict(f[k], `filter.${k}`);
-  const ex = part('exec'), mm = part('mmio'), iq = part('irq');
+  const ex = part('exec'), mm = part('mmio'), iq = part('irq'), vs = part('vsc');
   if ((!absent(q.from) && !absent(ex.from)) || (!absent(q.to) && !absent(ex.to))) throw new BadRequest('trace: from or to given both at the top and in filter.exec');
+  if (!absent(f.vsc) && !q.vsc) throw new BadRequest('trace: filter.vsc without a vsc file to write');
   const dir = absent(mm.dir) ? null : mm.dir, kind = absent(iq.kind) ? null : iq.kind;
   if (dir !== null && dir !== 'r' && dir !== 'w') throw new BadRequest(`filter.mmio.dir: 'r' or 'w', got ${JSON.stringify(dir)}`);
   if (kind !== null && kind !== 'presented' && kind !== 'accepted') throw new BadRequest(`filter.irq.kind: 'presented' or 'accepted', got ${JSON.stringify(kind)}`);
+  for (const k of Object.keys(vs)) if (!['changed', 'channels', 'regs'].includes(k)) throw new BadRequest(`filter.vsc: ${JSON.stringify(k)} is not changed, channels or regs`);
+  if (!absent(vs.changed) && typeof vs.changed !== 'boolean') throw new BadRequest(`filter.vsc.changed: true or false, got ${JSON.stringify(vs.changed)}`);
   return {
     exec: { mode: q.mode ?? 'native', from: optAddr(q.from ?? ex.from, 'from', null), to: optEnd(q.to ?? ex.to, 'to'), pcs: absent(ex.pcs) ? null : pcList(ex.pcs, 'filter.exec.pcs') },
     mmio: { from: optAddr(mm.from, 'filter.mmio.from', null), to: optEnd(mm.to, 'filter.mmio.to'), dir },
     irq: { kind, irqs: absent(iq.irqs) ? null : list(iq.irqs, 'filter.irq.irqs').map((x) => count(x, 'filter.irq.irqs')) },
+    vsc: { changed: vs.changed ?? false, channels: absent(vs.channels) ? null : list(vs.channels, 'filter.vsc.channels').map((x) => count(x, 'filter.vsc.channels')),
+      regs: absent(vs.regs) ? null : list(vs.regs, 'filter.vsc.regs').map((x) => (typeof x === 'string' && !/^0x/i.test(x) ? x : count(x, 'filter.vsc.regs'))) },
   };
 }

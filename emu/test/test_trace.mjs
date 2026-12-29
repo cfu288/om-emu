@@ -10,7 +10,7 @@
 //                 usage errors for the new tokens
 //   traceSession  (the process's model, through bin/session.mjs end to end) E143: a flow untraced and traced (a pc of the
 //                 settings getter, the S-HEAP malloc hook's pc, a write range on a task stack): every step's lab time
-//                 and frame equal (control: the same comparison tells a flow 100 ms shorter apart), the hits bounded per
+//                 and frame equal (control: the lab times tell a flow 100 ms shorter apart), the hits bounded per
 //                 record with the rest counted, the hook's arrivals as kind 'hook', the totals in the summary; a
 //                 breakpoint stop with reads there, break:off and resume; a stopping write watchpoint whose stop is the
 //                 logging trace's first hit (pc, address, value, lab time); a break at a hooked pc stopping there
@@ -24,9 +24,12 @@
 //                 the module API: a lone step() refuses a break, atStop gives a stop its tokens and onRecord sees the
 //                 stop's record first. E147 (bin/test.mjs runs it in a child with OM_EMU_MODEL=E147): S1 and S2 untraced
 //                 and traced (the per-shot EXIF fill site 0x50436558, a stack write range) equal step for step, the
-//                 fill site reached once, in the S2 press; a synthetic om3-patch-2 file with a run past section 10's
-//                 loaded end: the summary's patch audit the same with and without a trace armed at that run; a
-//                 breakpoint at the fill site stops the S2 press there and the picture is written after resume
+//                 fill site reached once with S2 held (TAKE's native route, E147's default since 2026-12-05,
+//                 docs/hle-gaps/4.1.md 4.1.41), in s2:down or in the wait after it as the S2 step's end falls
+//                 (H-YIELDREST and the next frame boundary; 4.7.md 4.7.30); a synthetic om3-patch-2 file with a run
+//                 past section 10's loaded end: the summary's patch audit the same with and without a trace armed at
+//                 that run; a breakpoint at the fill site stops the step that reached it there and the picture is
+//                 written after resume
 //   node emu/test/test_trace.mjs [--units] [--session]         (OM_EMU_MODEL=E147 for the OM-3)
 import fs from 'node:fs';
 import path from 'node:path';
@@ -53,6 +56,9 @@ const h8 = (v) => '0x' + (v >>> 0).toString(16).padStart(8, '0');
 // the steps of a run as [token, lab_ns, frame], arming steps left out: the flow both runs share
 const shape = (r) => r.steps.filter((x) => !/^(trace|break):/.test(x.token)).map((x) => [x.token, x.lab_ns, x.frame]);
 const same = (a, b) => JSON.stringify(shape(a)) === JSON.stringify(shape(b));
+// the lab times alone, for a control whose flow has another token (the frames are the pictures' digests: a wait 100 ms
+// shorter on a still screen has the same ones)
+const times = (r) => JSON.stringify(shape(r).map((x) => x[1]));
 
 // ---- firmware-free ---------------------------------------------------------------------------------------------
 export async function traceUnits() {
@@ -173,23 +179,27 @@ export async function traceSession() {
 }
 
 async function e143({ ok }, { T, step }) {
-  const GET = '0x503c49ab', MALLOC = '0x50002fdc', STACK = 'trace:mem:0x62453800:64:w';   // the settings getter; S-HEAP's malloc hook; a task stack
+  // (the task stack: on the native TAKE route, E143's default since 2026-12-04, H-TAKEFOCUS's interface init 0x506ea9d7
+  // takes two 16 KiB blocks from S-HEAP first, 0x506ea8e2 and 0x506ea8fc, so the stacks after them lie higher than on
+  // --take stand-in; docs/hle-gaps/4.1.md 4.1.32. The place is in the 8192-byte stack 0x50ac6bff allocates, +6784 of its
+  // block: it moves with S-HEAP's blocks, from 2026-12-25 on each in its own pool's memory, docs/model-survey.md 184)
+  const GET = '0x503c49ab', MALLOC = '0x50002fdc', STACK = 'trace:mem:0x62454280:64:w';   // the settings getter; S-HEAP's malloc hook; a task stack
   const FLOW = ['wait:1500', 's1', 'wait:1200', 's2:down', 'wait:300', 's2:up', 'wait:3000', 'menu', 'wait:800'];
   const base = cli(['--model', 'E143', ...FLOW]);
   const tr = cli(['--model', 'E143', `trace:${GET},${MALLOC}`, STACK, ...FLOW]);
   ok(base.rc === 0 && tr.rc === 0 && tr.sum?.ok === true, `E143 the two runs: rc ${base.rc} ${tr.rc} ${tr.err.slice(-300)}`);
   ok(same(base, tr) && shape(base).length === FLOW.length + 1 && new Set(shape(base).map((x) => x[2])).size > 2, `E143 traced and untraced equal step for step:\n${JSON.stringify(shape(base))}\n${JSON.stringify(shape(tr))}`);
   const short = cli(['--model', 'E143', 'wait:1400', ...FLOW.slice(1)]);
-  ok(short.rc === 0 && !same(base, short), 'E143 control: the comparison tells a flow 100 ms shorter apart');
+  ok(short.rc === 0 && shape(short).length === shape(base).length && times(base) !== times(short), `E143 control: the lab times tell a flow 100 ms shorter apart:\n${JSON.stringify(shape(short))}`);
   const arm = step(tr, `trace:${GET},${MALLOC}`), w = step(tr, 'wait:1500');
   ok(JSON.stringify(arm.armed?.trace?.pcs) === `["${GET}","${MALLOC}"]` && JSON.stringify(arm.hooked) === `[{"pc":"${MALLOC}","hook":"S-HEAP malloc","pass":false}]`, `E143 the arming record: ${JSON.stringify(arm)}`);
   const total = Object.values(w.hit_counts ?? {}).reduce((a, b) => a + b, 0);
-  ok(w.hits?.length === HITS_PER_STEP && w.hits_dropped === total - HITS_PER_STEP && w.hit_counts?.[GET] > 100 && w.hit_counts?.[MALLOC] > 0 && w.hit_counts?.['mem 0x62453800+64:w'] > 0,
+  ok(w.hits?.length === HITS_PER_STEP && w.hits_dropped === total - HITS_PER_STEP && w.hit_counts?.[GET] > 100 && w.hit_counts?.[MALLOC] > 0 && w.hit_counts?.['mem 0x62454280+64:w'] > 0,
     `E143 a record's hits bounded, the rest counted: ${w.hits?.length} ${w.hits_dropped} ${JSON.stringify(w.hit_counts)}`);
   const all = tr.steps.flatMap((x) => x.hits ?? []);
   const hookHit = all.find((x) => x.kind === 'hook'), memHit = all.find((x) => x.kind === 'mem');
-  ok(hookHit?.pc === MALLOC && hookHit.hook === 'S-HEAP malloc' && memHit?.range === '0x62453800+64:w' && memHit.dir === 'w' &&
-    Number(memHit.addr) >= 0x62453800 && Number(memHit.addr) < 0x62453840 && /^0x5/.test(memHit.pc) && typeof memHit.regs?.sp === 'string',
+  ok(hookHit?.pc === MALLOC && hookHit.hook === 'S-HEAP malloc' && memHit?.range === '0x62454280+64:w' && memHit.dir === 'w' &&
+    Number(memHit.addr) >= 0x62454280 && Number(memHit.addr) < 0x624542c0 && /^0x5/.test(memHit.pc) && typeof memHit.regs?.sp === 'string',
     `E143 the hits' kinds: ${JSON.stringify([hookHit, memHit].map((x) => x && { ...x, regs: x.regs?.pc }))}`);
   const sums = {};
   for (const x of tr.steps) for (const [k, v] of Object.entries(x.hit_counts ?? {})) sums[k] = (sums[k] ?? 0) + v;
@@ -204,10 +214,12 @@ async function e143({ ok }, { T, step }) {
     `E143 a break: rc ${b.rc} ${JSON.stringify(bs).slice(0, 400)}`);
   ok(step(b, 'read:0x60360bec:4').phase === 'debug' && step(b, 'read:0x60360bec:4').hex === '00f00000' && rs.resumed?.step === bs.step && rs.phase === 'running' && rs.lab_ns > bs.lab_ns && b.sum?.traces?.stops === 1,
     `E143 reads at the stop, then resume: ${JSON.stringify(step(b, 'read:0x60360bec:4'))} ${JSON.stringify(rs)} ${JSON.stringify(b.sum?.traces)}`);
-  // a stopping write watchpoint stops where the logging trace's first write hit is
+  // a stopping write watchpoint stops where the logging trace's first write hit is (the hit at its instruction's
+  // time, the stop after the instruction: under machine time, the default since 2026-12-03, one instruction's 2 ns
+  // later, A-INSNTIME; the same lab time on lab time)
   const lw = cli(['--model', 'E143', STACK, 'wait:300']), first = step(lw, 'wait:300').hits?.find((x) => x.kind === 'mem');
   const sw = first ? cli(['--model', 'E143', `break:mem:${first.addr}:${first.size}:w`, 'wait:300']) : null, ws = sw ? step(sw, 'wait:300').stopped : null;
-  ok(first && ws?.kind === 'watch' && ws.watch.pc === first.pc && ws.watch.addr === first.addr && ws.watch.value === first.value && ws.lab_ns === first.lab_ns && sw.rc === 0 && sw.sum?.ended_at_stop?.kind === 'watch',
+  ok(first && ws?.kind === 'watch' && ws.watch.pc === first.pc && ws.watch.addr === first.addr && ws.watch.value === first.value && ws.lab_ns - first.lab_ns === 2 && sw.rc === 0 && sw.sum?.ended_at_stop?.kind === 'watch',
     `E143 a write watchpoint's stop is the trace's first hit: ${JSON.stringify(first && { ...first, regs: undefined })} | ${JSON.stringify(ws && { ...ws, regs: undefined })}`);
   // refusals and the ends of a run at a stop
   const hk = cli(['--model', 'E143', `break:${MALLOC}`, 'wait:1500']);     // the stop before the hook answers (test_tools.mjs)
@@ -271,12 +283,19 @@ async function e143({ ok }, { T, step }) {
 }
 
 async function e147({ ok }, { T, step }) {
-  const FILL = '0x50436558', STACK = 'trace:mem:0x624421c0:64:w';        // the per-shot EXIF fill (study note 2.6); a task stack
+  const FILL = '0x50436558', STACK = 'trace:mem:0x6243a3c0:64:w';        // the per-shot EXIF fill (study note 2.6); a task stack
   const FLOW = ['wait:1500', 's1', 'wait:1200', 's2:down', 'wait:300', 's2:up', 'wait:5000'];
   const base = cli(['--model', 'E147', ...FLOW]), tr = cli(['--model', 'E147', `trace:${FILL}`, STACK, ...FLOW]);
   ok(base.rc === 0 && tr.rc === 0 && same(base, tr), `E147 traced and untraced equal step for step: rc ${base.rc} ${tr.rc}\n${JSON.stringify(shape(base))}\n${JSON.stringify(shape(tr))}`);
+  // the fill site is reached once with S2 held: in s2:down or in the wait after it. Which of the two meets it is where
+  // the S2 step ends, not when the shot fills: a step ends after H-YIELDREST and the frame published at the shown
+  // channel's next boundary, which lies past the fill when the application's event task (164) yields at the key's end
+  // (X, 2026-12-13, docs/hle-gaps/4.7.md 4.7.30: on 80d27063 the fill came 189.9 and 188.9 ms after the press with
+  // wait:1200 and wait:1300 before S2, in wait:300 and in s2:down; with UI_IN's A/D polls in s2:down at 1100..1300)
+  const S2 = ['s2:down', 'wait:300'];
   const fills = tr.steps.filter((x) => x.hit_counts?.[FILL]).map((x) => [x.token, x.hit_counts[FILL]]);
-  ok(JSON.stringify(fills) === '[["s2:down",1]]' && tr.sum?.traces?.counts?.[FILL] === 1, `E147 the fill site reached once, in the S2 press: ${JSON.stringify(fills)}`);
+  const held = fills.length === 1 && fills[0][1] === 1 && S2.includes(fills[0][0]) ? fills[0][0] : null;
+  ok(held !== null && tr.sum?.traces?.counts?.[FILL] === 1, `E147 the fill site reached once, with S2 held: ${JSON.stringify(fills)}`);
   // a synthetic om3-patch-2 file (not caduceus bytes) with a run past section 10's loaded end (test_session's): the
   // audit the same with and without a trace armed at that run
   const { ORIGINAL, readBytes } = await import('../checks/lib/env.mjs');
@@ -292,9 +311,11 @@ async function e147({ ok }, { T, step }) {
   const pa = cli(['--model', 'E147', '--patch', T('tail.json'), 'wait:500', 's1']), pb = cli(['--model', 'E147', '--patch', T('tail.json'), `trace:${tail},${FILL}`, `trace:mem:${tail}:16:rw`, 'wait:500', 's1']);
   ok(pa.rc === 0 && pb.rc === 0 && pa.sum?.patch_audit?.unloaded?.length === 1 && JSON.stringify(pa.sum.patch_audit) === JSON.stringify(pb.sum?.patch_audit) && same(pa, pb),
     `E147 a patched build's audit with and without traces: ${JSON.stringify(pa.sum?.patch_audit)} | ${JSON.stringify(pb.sum?.patch_audit)}`);
-  // a breakpoint at the fill site: the S2 press stops there; the picture is written after resume
-  const b = cli(['--model', 'E147', 'wait:1500', 's1', 'wait:1200', `break:${FILL}`, 's2:down', 'break:off', 'resume', 'wait:300', 's2:up', 'wait:5000', 'expect:exif:DCIM/100OMSYS/*.JPG:Model~OM-3']);
-  const bs = step(b, 's2:down');
+  // a breakpoint at the fill site: the step with S2 held that reached it traced stops there; the picture is written
+  // after resume
+  const k = S2.indexOf(held ?? 'wait:300') + 1, at = S2[k - 1];
+  const b = cli(['--model', 'E147', 'wait:1500', 's1', 'wait:1200', `break:${FILL}`, ...S2.slice(0, k), 'break:off', 'resume', ...S2.slice(k), 's2:up', 'wait:5000', 'expect:exif:DCIM/100OMSYS/*.JPG:Model~OM-3']);
+  const bs = step(b, at);
   ok(b.rc === 0 && bs.stopped?.kind === 'break' && bs.stopped.pc === FILL && bs.stopped.regs?.pc === h8(Number(FILL) + 0x10021020) && step(b, 'resume').resumed?.step === bs.step,
     `E147 a break at the fill site: rc ${b.rc} ${JSON.stringify(bs).slice(0, 300)} | ${b.last}`);
 }

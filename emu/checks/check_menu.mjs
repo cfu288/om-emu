@@ -3,8 +3,8 @@
 // refs/menuref.mjs predicts them. The lab sessions run first; the references (refs/menuref.mjs with refs/font.mjs,
 // refs/settings.mjs) are imported with import() only after they ended (asserted with a check-side flag),
 // and they read only firmware data and formats (src/lab/menudata.mjs and src/lab/resources.mjs injected). Composites
-// are compared with check_display's reference(). Groups 0..10 with their report lines; every pass/fail predicate (the exit code and the --mutants verdicts included) goes through
-// checks/lib/pred.mjs. --jobs N runs the sessions in N worker_threads (each worker imports this module);
+// are compared with check_display's reference(). Groups 0..10 with their report lines; every pass/fail comparison (the exit code and the --mutants verdicts included) goes through
+// checks/lib/eq.mjs. --jobs N runs the sessions in N worker_threads (each worker imports this module);
 // --mutants first checks that a child spinning the guest on bra ., killed on timeout, leaves no process and no
 // temporary directory (a node child running a JS Simulator), then reruns
 // the check (--quick) under each mutant in a node child.
@@ -13,14 +13,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { REPO, FIXTURES, labEnv, loadImage, loadBlock, runMain, SystemExit, resultHook } from './lib/env.mjs';
 import { parseArgs } from './lib/args.mjs';
 import { flushCoverage } from './lib/coverage.mjs';
-import { pred, fault } from './lib/pred.mjs';
+import { eq, fault } from './lib/eq.mjs';
 import { isValueError, hasStack } from './lib/errors.mjs';
 import { encode, decode } from './lib/wire.mjs';
+import { poolMap } from './lib/pool.mjs';
 import { Stats } from '../src/lab/sim.mjs';
 import * as CD from './check_display.mjs';
 import * as D from '../src/lab/display.mjs';
@@ -37,7 +39,7 @@ import { disasm_of as K_disasm } from '../src/lab/kernel.mjs';
 import { PER_SCPU_TASK } from '../src/lab/scpulink.mjs';
 import { deepEqual } from '../src/util/equal.mjs';
 import { show } from '../src/util/show.mjs';
-import { pack } from '../src/util/bytes.mjs';
+import { mainUrl } from '../host/ismain.mjs';
 
 export const NOTES_FILE = path.join(FIXTURES, 'check_menu_notes.txt');
 export const LANGS = ['en', 'ja', 'zh-CN'];
@@ -90,7 +92,7 @@ let ENV = null;
 const env = () => (ENV ??= labEnv({ resBlock: loadBlock(), ...(STATS ? { beginSession: () => ({ stats: STATS, attach() {}, close(hle, closeSim) { closeSim(); } }) } : {}) }));
 // OM_STATS (check_perf P6): sim.mjs's process-wide Stats, written as JSON at exit (insns, g_digest, seconds.c)
 const STATS = process.env.OM_STATS && isMainThread ? new Stats(createHash) : null;
-let REFS_LOADED = false;                  // refs/menuref.mjs, refs/font.mjs or refs/settings.mjs imported (D18)
+let REFS_LOADED = false;                  // a module of REFERENCE_MODULES imported (D18)
 
 export function sessions(mode) {
   if (mode === 'quick') return [['p1-en-A', 1, 'en', 'tft', 'skip', 1, null]];
@@ -151,7 +153,7 @@ function normalise_pass(lab, draws) {
   }
   return [texts, images, fills];
 }
-export const REFERENCE_MODULES = ['refs/menuref.mjs', 'refs/font.mjs', 'refs/settings.mjs'];
+export const REFERENCE_MODULES = ['refs/menuref.mjs', 'refs/font.mjs', 'refs/settings.mjs', 'refs/restrict.mjs'];
 
 export function run_lab(spec, mutant = null) {
   const [label, page, lang, device, u1, cursor, seed] = spec;
@@ -159,7 +161,7 @@ export function run_lab(spec, mutant = null) {
   const t0 = performance.now();
   const [lab, r] = MM.run_session(env(), { page, lang, device, u1, cursor, seed, lab_hook: MUTANT_HOOKS.get(mutant) ?? null, store: STORE, evf_layout: layout0, a15: layout0 });
   try {
-    // JS-only fault point (checks/lib/pred.mjs): the GUI state's child byte in guest memory set to 0x03 after the menu opened, so
+    // JS-only fault point (checks/lib/eq.mjs): the GUI state's child byte in guest memory set to 0x03 after the menu opened, so
     // lab.state() reads 0x0b03; only group 2's state predicate looks at it
     if (fault('menu-gui-state')) lab.sim.write(lab.sim.u32(MM.GUICALLER) + 1, new Uint8Array([0x03]));
     const draws = lab.menu_draws();
@@ -171,9 +173,9 @@ export function run_lab(spec, mutant = null) {
     for (const e of pass1) {
       const c = e.command;
       if (e.result && c.name === 'BITMAP') {
-        const idx = lab.surfaces.findIndex((s) => s.base <= c.dst && c.dst < s.base + 1664 * s.height);
+        const idx = lab.surfaces.findIndex((s) => s.base <= c.dst && c.dst < s.base + s.stride * s.height);
         const off = idx >= 0 ? c.dst - lab.surfaces[idx].base : null;
-        refused.push([c.src, idx >= 0 && idx < 6 ? layer_of(idx) : 'kind3', off !== null ? off % 1664 : null, off !== null ? Math.floor(off / 1664) : null]);
+        refused.push([c.src, idx >= 0 && idx < 6 ? layer_of(idx) : 'kind3', off !== null ? off % lab.surfaces[idx].stride : null, off !== null ? Math.floor(off / lab.surfaces[idx].stride) : null]);
       }
     }
     const comp = r.comp;
@@ -254,11 +256,11 @@ function s_send_rule(lab) {
   const f = new Finish();
   lab._sync_send(f, { ...base });
   const last = lab.dropped_sends.slice(-1);
-  if (!pred(deepEqual(f.done, [{ d0: 0 }]) && deepEqual(last, [[q10, 10, '0x50045474']]))) problems.push(`listed send not dropped: ${show(f.done)} ${show(lab.dropped_sends)}`);
+  if (!eq([f.done, last], [[{ d0: 0 }], [[q10, 10, '0x50045474']]])) problems.push(`listed send not dropped: ${show(f.done)} ${show(lab.dropped_sends)}`);
   for (const bad of [{ ...base, d1: 11 }, { ...base, mdr: runtime(0x50045478) }]) {
     try {
       lab._sync_send(new Finish(), bad);
-      if (!pred(false)) problems.push(`unlisted send ${show(bad)} accepted`);
+      if (!eq(false, true)) problems.push(`unlisted send ${show(bad)} accepted`);
     } catch (e) { if (!(e instanceof MM.MenuError)) throw e; }
   }
   return problems;
@@ -288,6 +290,7 @@ const MUTANT_HOOKS = new Map([
 ]);
 import { where as MM_where } from '../src/lab/hle.mjs';
 import { naming } from './lib/procs.mjs';
+import { atEnd } from '../host/atend.mjs';
 
 // ---- reference side
 // The reference's store: refs/settings.mjs's blank-store defaults (native) or 0 (empty), overlaid with the session's
@@ -304,16 +307,29 @@ class Refs {
   static async load() {
     const MR = await import('../refs/menuref.mjs');
     const S = await import('../refs/settings.mjs');
+    const RS = await import('../refs/restrict.mjs');
     REFS_LOADED = true;
-    return new Refs(MR, S);
+    return new Refs(MR, S, RS);
   }
-  constructor(MR, S) {
+  constructor(MR, S, RS) {
     this.MR = MR;
     this.S = S;
+    this.RS = RS;
     this.settings = STORE === 'native' ? new S.Settings(loadImage(), { sha256: (b) => createHash('sha256').update(b).digest('hex') }) : null;
     this.cache = new Map();
   }
   store(seed, persisted = null) { return new StoreView(this.settings, seed, persisted); }
+  // the items canExecute restricts: with the native store refs/restrict.mjs's evaluation of the defaults under the
+  // session's writes and seed, in the menu lab's camera state (menu_state); none with the empty store (INPUTS
+  // row_state_defaults)
+  restricted(seed = null, persisted = null) {
+    if (STORE !== 'native') return new Set();
+    const { RawStore, Restrictions, isStateProperty, menu_state } = this.RS;
+    const written = [...(persisted ?? []), ...(seed ?? [])], state = menu_state(this.settings);
+    const props = new Map(written.filter(([id]) => isStateProperty(id)));            // 3009 and the like: no setting
+    const store = new RawStore(this.settings, new Map(written.filter(([id]) => !isStateProperty(id))));
+    return new Restrictions(this.settings, { store, state: { ...state, properties: { get: (id) => (props.has(id) ? props.get(id) : state.properties.get(id)) } } });
+  }
   get(lang, layout = 1) {
     const k = `${lang}/${layout}`;
     if (!this.cache.has(k)) this.cache.set(k, new this.MR.Reference({ lang, layout, image: loadImage(), block: loadBlock(), M, R }));
@@ -322,9 +338,9 @@ class Refs {
   model(s, kw = {}) {
     const ref = this.get(s.lang, s.evf_layout ? 0 : 1);
     const k = { ...kw };
-    if (STORE === 'native' && !('s_rows' in k)) k.s_rows = this.MR.ROW_STATE_DEFAULTS.get(s.page) ?? new Set();
     const persisted = new Map((s.persist ?? []).map((x) => [x.id, x.value]));
-    return [ref, ref.page(s.page, s.cursor, this.store(s.seed, persisted), undefined, k.s_rows ?? new Set())];
+    if (!('restricted' in k)) k.restricted = this.restricted(s.seed, persisted);
+    return [ref, ref.page(s.page, s.cursor, this.store(s.seed, persisted), undefined, k.restricted)];
   }
 }
 
@@ -347,18 +363,18 @@ export function compare_calls(s, ref, model, elements = null) {
     margins: [...e.data.margins], edge: e.data.edge, local: [...e.data.local], origin: [...e.data.origin] }));
   let got = want.length ? lt.map((t) => Object.fromEntries(keys.map((k) => [k, t[k]]))) : lt;
   const first = (g, w) => { const n = Math.min(g.length, w.length); const k = range(0, n).find((i) => !deepEqual(g[i], w[i])); return k === undefined ? n : k; };
-  if (!pred(deepEqual(got, want))) {
+  if (!eq(got, want)) {
     const k = first(got, want);
     problems.push(`${s.label}: DrawText ${got.length} calls vs ${want.length} predicted; first difference #${k}: lab ${show(k < got.length ? got[k] : null)} reference ${show(k < want.length ? want[k] : null)}`);
   }
   const bad = lt.filter((t) => t.mode684 !== 0 || !t.attr || t.gc_id !== 1);
-  if (!pred(!bad.length)) problems.push(`${s.label}: DrawText gc state (mode 0, attribute gc, gc id 1) differs: ${show(bad[0])}`);
+  if (!eq(bad.length, 0)) problems.push(`${s.label}: DrawText gc state (mode 0, attribute gc, gc id 1) differs: ${show(bad[0])}`);
   const ri = elements.filter((e) => e.kind === 'image');
   const li = s.images.filter((i) => !masked([i.x, i.y, i.x, i.y], model));
   const skipped_i = s.images.length - li.length;
   want = ri.map((e) => [e.layer, e.data.data, e.data.x, e.data.y, hexOf(e.data.lut), [0, 0]]);
   got = li.map((i) => [i.layer, i.data, i.x, i.y, i.lut, i.scale]);
-  if (!pred(deepEqual(got, want))) {
+  if (!eq(got, want)) {
     const k = first(got, want);
     const g = k < got.length ? got[k] : null, w = k < want.length ? want[k] : null;
     const head = (t) => show(t ? t.slice(0, 4) : null);
@@ -367,7 +383,7 @@ export function compare_calls(s, ref, model, elements = null) {
   }
   want = elements.filter((e) => e.kind === 'fill').map((e) => [e.layer, e.data.x, e.data.y, e.data.w, e.data.h, e.data.colour]);
   got = s.fills.map((f) => [f.layer, f.x, f.y, f.w, f.h, f.colour]);
-  if (!pred(deepEqual(got, want))) problems.push(`${s.label}: FILLs ${show(got)} vs predicted ${show(want)}`);
+  if (!eq(got, want)) problems.push(`${s.label}: FILLs ${show(got)} vs predicted ${show(want)}`);
   return [problems, skipped_t + skipped_i];
 }
 export function mask_window(data, rects) {
@@ -388,7 +404,7 @@ export function compare_buffers(s, raster, model) {
   const rects = unverified_rects(model);
   for (let layer = 0; layer < 3; layer++) {
     const got = mask_window(s.windows.get(layer), rects), want = mask_window(raster.window(layer), rects);
-    if (!pred(bytesEq(got, want))) {
+    if (!eq(bytesEq(got, want), true)) {
       const w = Math.floor(want.length / 600);
       if (got.length !== want.length) { problems.push(`${s.label}: GUI layer ${layer} window ${got.length} bytes, reference ${want.length}`); continue; }   // not a predicate: the message of the one above
       let i = 0;
@@ -417,7 +433,7 @@ export function notes_problems(notes, got) {
   const out = [];
   for (const kind of sortStr(new Set([...notes.keys(), ...got.keys()]))) {
     const a = notes.get(kind) ?? new Set(), b = got.get(kind) ?? new Set();
-    if (!pred(setEq(a, b))) out.push(`${kind}: new ${show(sortStr([...b].filter((x) => !a.has(x))).slice(0, 3))} missing ${show(sortStr([...a].filter((x) => !b.has(x))).slice(0, 3))}`);
+    if (!eq(setEq(a, b), true)) out.push(`${kind}: new ${show(sortStr([...b].filter((x) => !a.has(x))).slice(0, 3))} missing ${show(sortStr([...a].filter((x) => !b.has(x))).slice(0, 3))}`);
   }
   return out;
 }
@@ -437,39 +453,7 @@ function read_notes(file = NOTES_FILE) {
   return out;
 }
 
-// ---- --jobs: worker_threads
-async function* pool_map(jobs, workers) {
-  const n = Math.min(workers, jobs.length);
-  const pending = new Map();
-  let next = 0, dead = null;
-  const results = jobs.map(() => { let resolve; const p = new Promise((r) => { resolve = r; }); return { p, resolve }; });
-  const pool = [];
-  const dispatch = (w) => {
-    if (next >= jobs.length) { w.terminate(); return; }
-    const k = next++;
-    pending.set(w, k);
-    w.postMessage({ k, job: encode(jobs[k]) });
-  };
-  for (let i = 0; i < n; i++) {
-    const w = new Worker(new URL(import.meta.url), { env: { ...process.env, OM_STATS: '' }, workerData: { entry: 'check_menu' }, stdout: false, stderr: false });
-    w.on('message', (m) => { results[m.k].resolve(m); pending.delete(w); dispatch(w); });
-    w.on('error', (e) => { dead ??= e; for (const k of [...pending.values()]) results[k].resolve({ k, crash: String(e?.stack ?? e) }); pending.delete(w); });
-    w.on('exit', (code) => { if (pending.has(w)) { const k = pending.get(w); pending.delete(w); results[k].resolve({ k, died: code }); } });
-    pool.push(w);
-    dispatch(w);
-  }
-  try {
-    for (let k = 0; k < jobs.length; k++) {
-      const m = await results[k].p;
-      if (m.died !== undefined) {
-        const first = jobs[k][2][0];
-        throw new SystemExit(`FAILED: a --jobs worker process died before job ${jobs[k][1]} ${Array.isArray(first) ? first[0] : first} returned (exit ${m.died})`);
-      }
-      if (m.crash !== undefined) throw new Error(`--jobs worker: ${m.crash}`);
-      yield [decode(m.value), m.out, m.err, m.guard];
-    }
-  } finally { for (const w of pool) w.terminate(); }
-}
+// ---- --jobs: worker_threads (checks/lib/pool.mjs)
 const JOB_FUNCTIONS = { run_lab, g2_session };
 // One lab job in a worker: [['ok', value] or ['error', message], stdout, stderr, whether a reference module was
 // imported in the worker before or after the job].
@@ -495,7 +479,7 @@ export async function check(mode = 'default', write_notes = false) {
   const failures = [], notes_out = [];
   const group = (name, problems, ran = true, why = null) => {
     if (!ran && !problems.length) { console.log(`[skip] ${name}: ${why || `no session of this kind in ${mode} mode`}`); return; }
-    console.log(`[${pred(!problems.length) ? 'ok' : 'FAIL'}] ${name}`);
+    console.log(`[${eq(problems.length, 0) ? 'ok' : 'FAIL'}] ${name}`);
     for (const p of problems) console.log('      ' + cut(p, 600));
     failures.push(...problems);
   };
@@ -503,7 +487,7 @@ export async function check(mode = 'default', write_notes = false) {
   // ---- 0. offline
   const p0 = [];
   const img = new M.Image(loadImage());
-  try { M.check(img); } catch (e) { if (!(e instanceof AssertionError)) throw e; if (!pred(false)) p0.push(`src/lab/menudata.mjs check: ${e.message}`); }
+  try { M.check(img); } catch (e) { if (!(e instanceof AssertionError)) throw e; if (!eq(false, true)) p0.push(`src/lab/menudata.mjs check: ${e.message}`); }
   const t = M.tab_entry(img, MM.SETUP_TAB);
   const strings = new M.Strings(LANGS, loadImage(), loadBlock());
   const handlers = M.custom_value_handlers(img);
@@ -512,16 +496,16 @@ export async function check(mode = 'default', write_notes = false) {
     const g = M.groups(img).get(page_id);
     for (const lab_item of g.labels) {
       rows += 1;
-      for (const lang of LANGS) if (!pred(M.render(lab_item, strings, lang))) p0.push(`page 0x${page_id.toString(16)} mode ${lab_item.key}: empty ${lang} label`);
+      for (const lang of LANGS) if (!eq(!!M.render(lab_item, strings, lang), true)) p0.push(`page 0x${page_id.toString(16)} mode ${lab_item.key}: empty ${lang} label`);
       const mode_ = lab_item.key;
-      if (!pred(!(g.values.has(mode_) && !handlers.has(mode_) && !g.values.get(mode_).length))) p0.push(`page 0x${page_id.toString(16)} mode ${mode_}: empty value list`);
+      if (!eq(!(g.values.has(mode_) && !handlers.has(mode_) && !g.values.get(mode_).length), true)) p0.push(`page 0x${page_id.toString(16)} mode ${mode_}: empty value list`);
     }
   }
   try {
     MM.validate_seed(img, M.page_of(img, MM.SETUP_TAB, 5)[0], BAD_SEED);
-    if (!pred(false)) p0.push(`seed ${show(BAD_SEED)} accepted`);
+    if (!eq(false, true)) p0.push(`seed ${show(BAD_SEED)} accepted`);
   } catch (e) { if (!isValueError(e)) throw e; }
-  if (!pred(deepEqual(MM.validate_seed(img, M.page_of(img, MM.SETUP_TAB, 5)[0], SEED), SEED))) p0.push('seed not accepted as given');
+  if (!eq(MM.validate_seed(img, M.page_of(img, MM.SETUP_TAB, 5)[0], SEED), SEED)) p0.push('seed not accepted as given');
 
   // ---- lab sessions
   const specs = sessions(mode);
@@ -531,11 +515,11 @@ export async function check(mode = 'default', write_notes = false) {
     const jobs = specs.map((spec) => ['check_menu', 'run_lab', [spec, mutant]]);
     if (mode !== 'quick') for (const device of ['tft', 'evf']) jobs.push(['check_menu', 'g2_session', [device]]);
     let k = 0;
-    for await (const [[status, value], out, err, guard] of pool_map(jobs, JOBS)) {
+    for await (const [[status, value], out, err, guard] of poolMap(jobs, JOBS, { url: import.meta.url, entry: 'check_menu', env: { OM_STATS: '' } })) {
       const [, name, args] = jobs[k++];
       process.stdout.write(out);
       process.stderr.write(err);
-      if (!pred(!guard)) failures.push('refs/menuref.mjs, refs/font.mjs or refs/settings.mjs imported while lab sessions run');
+      if (!eq(!guard, true)) failures.push('refs/menuref.mjs, refs/font.mjs or refs/settings.mjs imported while lab sessions run');
       if (name === 'g2_session') {
         if (status === 'ok') g2.push(value); else crashed.push(`G2 ${args[0]}: ${cut(value, 400)}`);
       } else if (status === 'ok') { results.push(value); sessionLine(args[0][0], value); }
@@ -543,7 +527,7 @@ export async function check(mode = 'default', write_notes = false) {
     }
   }
   for (const spec of JOBS <= 1 ? specs : []) {
-    if (!pred(!REFS_LOADED)) failures.push('refs/menuref.mjs, refs/font.mjs or refs/settings.mjs imported while lab sessions run');
+    if (!eq(REFS_LOADED, false)) failures.push('refs/menuref.mjs, refs/font.mjs or refs/settings.mjs imported while lab sessions run');
     try {
       results.push(run_lab(spec, mutant));
       sessionLine(spec[0], results.at(-1));
@@ -571,51 +555,51 @@ export async function check(mode = 'default', write_notes = false) {
     for (const r of [...results].sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0))) doc[r.label] = r.words.length ? wordsSha(r.words) : null;
     fs.writeFileSync(process.env.OM_COMPOSITES, JSON.stringify(doc, null, 1));
   }
-  if (!pred(!REFS_LOADED)) failures.push('reference imported before the sessions ended');
+  if (!eq(REFS_LOADED, false)) failures.push('reference imported before the sessions ended');
   const refs = await Refs.load();
   const FT = await import('../refs/font.mjs');
   p0.push(...alignment_vectors(FT), ...cursor_range(refs), ...lut_rule(refs));
   group(`0 offline: src/lab/menudata.mjs structural checks; ${rows} rows of Setup pages 1-6 resolve in ${LANGS.join('/')}; seed validation (${show(BAD_SEED)} refused); DrawText step-7 vectors incl. odd negative centrings and empty `
-    + 'boxes (refs/font.mjs align_box); the reference refuses cursor values outside 1..rows, tabs other than Setup and type-4 records with string id 0; the bitmap LUT word rule (0x510bc612..75)', p0);
+    + 'boxes (refs/font.mjs align_box); the reference predicts cursor values outside 1..rows by its cursor rule and refuses non-integer ones, tabs other than Setup and type-4 records with string id 0; the bitmap LUT word rule (0x510bc612..75)', p0);
   const by = new Map(results.map((r) => [r.label, r]));
   const first = results[0];
 
   // ---- 1. bring-up and G2
   const p1 = [];
   for (const r of results) {
-    if (!pred(r.lab_task === 160)) p1.push(`${r.label}: lab task ${r.lab_task}`);
+    if (!eq(r.lab_task, 160)) p1.push(`${r.label}: lab task ${r.lab_task}`);
     // with the native store, PER_SCPU too, started at the store init over the sub-CPU link (src/lab/scpulink.mjs),
     // whose start prints the firmware's "SCPU RST!" and leaves the task waiting
     const link = r.link_prints !== null;
-    if (!pred(setEq(r.started, link ? new Set([...STARTED, PER_SCPU_TASK]) : STARTED))) p1.push(`${r.label}: tasks started ${show(hex_sorted(r.started))}`);
-    if (link && !pred(deepEqual(r.link_prints, ['SCPU RST!']))) p1.push(`${r.label}: PER_SCPU's start printed ${show(r.link_prints)}`);
+    if (!eq(setEq(r.started, link ? new Set([...STARTED, PER_SCPU_TASK]) : STARTED), true)) p1.push(`${r.label}: tasks started ${show(hex_sorted(r.started))}`);
+    if (link && !eq(r.link_prints, ['SCPU RST!'])) p1.push(`${r.label}: PER_SCPU's start printed ${show(r.link_prints)}`);
     const live = [...r.tasks].filter(([, [, st]]) => st !== 'DMT').map(([, [, st]]) => st);
-    if (!pred(deepEqual(sortStr(live), ['RUN', 'WAI', 'WAI', 'WAI', 'WAI', ...(link ? ['WAI'] : [])]) && !r.timed.length)) p1.push(`${r.label}: task states ${show(r.tasks)} timed ${show(r.timed)}`);
-    if (!pred(!r.prints.length)) p1.push(`${r.label}: kernel prints ${show(r.prints.slice(0, 3))}`);
-    if (!pred(!r.ctors.length && r.n_ctors === 112)) p1.push(`${r.label}: CTORS ${r.n_ctors} run, failed ${show(r.ctors.slice(0, 2))}`);
+    if (!eq(!!(deepEqual(sortStr(live), ['RUN', 'WAI', 'WAI', 'WAI', 'WAI', ...(link ? ['WAI'] : [])]) && !r.timed.length), true)) p1.push(`${r.label}: task states ${show(r.tasks)} timed ${show(r.timed)}`);
+    if (!eq(r.prints.length, 0)) p1.push(`${r.label}: kernel prints ${show(r.prints.slice(0, 3))}`);
+    if (!eq(!!(!r.ctors.length && r.n_ctors === 112), true)) p1.push(`${r.label}: CTORS ${r.n_ctors} run, failed ${show(r.ctors.slice(0, 2))}`);
     const extraStub = [...r.rtos_stub.keys()].filter((k) => !['OlyTaSS', 'iOlyEvSt', 'OlyEvCl', 'OlyEvWt'].includes(k));
-    if (!pred(!extraStub.length)) p1.push(`${r.label}: RTOS wrapper stand-ins outside the vsync flags / display clock: ${showCounts(r.rtos_stub)}`);
-    if (!pred(!r.chgwait.length)) p1.push(`${r.label}: S-CHGWAIT used on K-native ${show(r.chgwait)}`);
-    if (!pred(deepEqual(r.dropped, DROPPED))) p1.push(`${r.label}: S-SEND drops ${show(r.dropped)}, expected ${show(DROPPED)}`);
+    if (!eq(extraStub.length, 0)) p1.push(`${r.label}: RTOS wrapper stand-ins outside the vsync flags / display clock: ${showCounts(r.rtos_stub)}`);
+    if (!eq(r.chgwait.length, 0)) p1.push(`${r.label}: S-CHGWAIT used on K-native ${show(r.chgwait)}`);
+    if (!eq(r.dropped, DROPPED)) p1.push(`${r.label}: S-SEND drops ${show(r.dropped)}, expected ${show(DROPPED)}`);
     const props = [...r.gui_props.keys()];
     const propOk = props.some((k) => k[0] === r.prop_device && k[1] === '0x503eff61') && props.every((k) => k[0] === r.prop_device && PROP_SITES.has(k[1]));
-    if (!pred(propOk)) p1.push(`${r.label}: S-PROP reads ${show(r.gui_props)}`);
-    if (STORE === 'native' && !pred(deepEqual(r.store_prints, MM.REGISTRY_PRINTS) && !r.store_phases.some(([, ok, err]) => !ok || err.length))) {
+    if (!eq(!!propOk, true)) p1.push(`${r.label}: S-PROP reads ${show(r.gui_props)}`);
+    if (STORE === 'native' && !eq(!!(deepEqual(r.store_prints, [...MM.REGISTRY_PRINTS, 'F1lD.']) && !r.store_phases.some(([, ok, err]) => !ok || err.length)), true)) {
       p1.push(`${r.label}: store init prints ${show(r.store_prints)}, phases ${show(r.store_phases)}`);
     }
-    if (!pred(!r.unvalued.length)) p1.push(`${r.label}: native settings reads without a recorded value ${show(r.unvalued.slice(0, 3))}`);
+    if (!eq(r.unvalued.length, 0)) p1.push(`${r.label}: native settings reads without a recorded value ${show(r.unvalued.slice(0, 3))}`);
     const extra = [...r.gui_hooks.keys()].filter((n) => !GUI_PATH_HOOKS.has(n) && !n.endsWith('(native)') && !n.endsWith('(scoped)'));
-    if (!pred(!extra.length)) p1.push(`${r.label}: hooks on the GUI path not listed as stand-ins: ${show(sortStr(extra))}`);
+    if (!eq(extra.length, 0)) p1.push(`${r.label}: hooks on the GUI path not listed as stand-ins: ${show(sortStr(extra))}`);
     notes_out.push(`PROP4513 ${r.label} ` + [...r.gui_props].sort((a, b) => cmpItems(a[0][1], b[0][1])).map(([[, site], n]) => `${site}:${n}`).join(' '));
   }
   const langs = new Map(R.languages(img.d, loadBlock()).map((e) => [e.lang, e]));
   const want_loaded = [[langs.get(first.lang).font_record, 0], [langs.get(first.lang).strings_record, 2], [0, 1]];
-  if (!pred(deepEqual(first.init_loaded, want_loaded))) p1.push(`S-RES calls ${show(first.init_loaded)}, expected ${show(want_loaded)}`);
+  if (!eq(first.init_loaded, want_loaded)) p1.push(`S-RES calls ${show(first.init_loaded)}, expected ${show(want_loaded)}`);
   for (const g of g2) {
-    if (!pred(!(g.ref.startsWith('MISMATCH') || g.comp.status !== 'NONE' || g.comp.error_total))) p1.push(`G2 ${g.device}: composite ${g.comp.status} ${g.comp.error_total} errors; ${cut(g.ref, 300)}`);
-    if (!pred(deepEqual(g.errlog, CD.ERRLOG[g.device]))) p1.push(`G2 ${g.device}: error log ${show(g.errlog)} != check_display ${show(CD.ERRLOG[g.device])}`);
-    if (!pred(!g.chgwait.length)) p1.push(`G2 ${g.device}: S-CHGWAIT used`);
-    if (!pred(setEq(g.started, new Set([MM.CHANGE_TASK, MM.EMPTY_TASK])))) p1.push(`G2 ${g.device}: tasks started ${show(hex_sorted(g.started))}`);
+    if (!eq(!(g.ref.startsWith('MISMATCH') || g.comp.status !== 'NONE' || g.comp.error_total), true)) p1.push(`G2 ${g.device}: composite ${g.comp.status} ${g.comp.error_total} errors; ${cut(g.ref, 300)}`);
+    if (!eq(g.errlog, CD.ERRLOG[g.device])) p1.push(`G2 ${g.device}: error log ${show(g.errlog)} != check_display ${show(CD.ERRLOG[g.device])}`);
+    if (!eq(g.chgwait.length, 0)) p1.push(`G2 ${g.device}: S-CHGWAIT used`);
+    if (!eq(setEq(g.started, new Set([MM.CHANGE_TASK, MM.EMPTY_TASK])), true)) p1.push(`G2 ${g.device}: tasks started ${show(hex_sorted(g.started))}`);
     p1.push(...g.s_send.map((x) => `G2 ${g.device}: S-SEND rule: ${x}`));
   }
   group('1 bring-up on K-native: lab task 160, only allowed tasks started (CHANGE, empty display task 70, GUI_TASK, Genifa timer, HLS_EYEFI; with the native store PER_SCPU, whose start prints SCPU RST!) and all waiting forever, no kernel print, 112 constructors, src/lab/text.mjs\'s post-init '
@@ -631,11 +615,11 @@ export async function check(mode = 'default', write_notes = false) {
     const [probs, n] = compare_calls(r, ref, model);
     p2.push(...probs);
     skipped.set(r.label, n);
-    if (!pred(r.state === MM.STATE_MENU)) p2.push(`${r.label}: GUI state 0x${r.state.toString(16).padStart(4, '0')}`);
+    if (!eq(r.state, MM.STATE_MENU)) p2.push(`${r.label}: GUI state 0x${r.state.toString(16).padStart(4, '0')}`);
     const pal = new Map(r.palettes.map(([layer, ids]) => [layer, ids]));
     const want_pal = [[0, 86], [1, 87], [2, 85]];
-    if (!pred(!(want_pal.some(([k, v]) => !(pal.get(k) ?? []).includes(v)) || !r.palette_kinds.includes(PALETTE_KIND)))) p2.push(`${r.label}: palettes ${show(r.palettes)} kinds ${show(r.palette_kinds)}`);
-    if (!pred(deepEqual(sortStr(new Set(r.rpc.map(([, o]) => o))), ['background-jpeg', 'finder-style']))) p2.push(`${r.label}: RPC origins ${show(r.rpc)}`);
+    if (!eq(!(want_pal.some(([k, v]) => !(pal.get(k) ?? []).includes(v)) || !r.palette_kinds.includes(PALETTE_KIND)), true)) p2.push(`${r.label}: palettes ${show(r.palettes)} kinds ${show(r.palette_kinds)}`);
+    if (!eq(sortStr(new Set(r.rpc.map(([, o]) => o))), ['background-jpeg', 'finder-style'])) p2.push(`${r.label}: RPC origins ${show(r.rpc)}`);
   }
   group(`2 calls of the first paint pass == reference: DrawText (text, colour, +4/+8, align, margins, edge, box, origin, gc), image draws (layer, data, screen x/y, LUT bytes, no scaling), FILLs; palettes 86/87/85 by kind 8; `
     + `RPC from the two expected call sites; state 0x0b02 (${[...skipped.values()].reduce((a, b) => a + b, 0)} calls in unverified cells not compared)`, p2);
@@ -669,10 +653,10 @@ export async function check(mode = 'default', write_notes = false) {
     for (const x of r.refused) if (x[1] !== 'kind3' && !masked([x[2], x[3], x[2], x[3]], model)) got.set(JSON.stringify(x), x);      // not a predicate: the lab's unmasked refusals, compared whole with the prediction below
     const got_k3 = r.refused.filter((x) => x[1] === 'kind3');
     const got_masked = r.refused.length - got.size - got_k3.length;
-    if (!pred(got.size === want.size && [...got.keys()].every((k) => want.has(k)))) {
+    if (!eq(new Set(got.keys()), new Set(want.keys()))) {
       p4.push(`${r.label}: refused direct BITMAPs: ${got.size} vs ${want.size} predicted; lab only ${show(sortedItems([...got].filter(([k]) => !want.has(k)).map(([, v]) => v)).slice(0, 3))}, reference only ${show(sortedItems([...want].filter(([k]) => !got.has(k)).map(([, v]) => v)).slice(0, 3))}`);
     }
-    if (!pred(![...r.engine_errors.keys()].some((k) => k !== 'BMP_TRANSPARENCY'))) p4.push(`${r.label}: engine errors ${showCounts(r.engine_errors)}`);
+    if (!eq(![...r.engine_errors.keys()].some((k) => k !== 'BMP_TRANSPARENCY'), true)) p4.push(`${r.label}: engine errors ${showCounts(r.engine_errors)}`);
     notes_out.push(`REFUSE ${r.label} first pass: direct ${got.size} as predicted, ${got_masked} in unverified cells, ${got_k3.length} on the kind-3 path (not predicted)`);
   }
   group('4 default U1 model (refuse): refused BITMAPs drawn directly into a layer == reference prediction; no other engine error (kind-3 path refusals counted, not predicted)', p4, results.some((r) => r.u1 === 'refuse'));
@@ -680,16 +664,16 @@ export async function check(mode = 'default', write_notes = false) {
   // ---- 5. composites and U1 report
   const p5 = [];
   for (const r of results) {
-    if (!pred(!r.vsc_ref.startsWith('MISMATCH'))) p5.push(`${r.label}: ${cut(r.vsc_ref, 300)}`);
+    if (!eq(!r.vsc_ref.startsWith('MISMATCH'), true)) p5.push(`${r.label}: ${cut(r.vsc_ref, 300)}`);
     const names = r.vsc_errors.map((e) => e.name);
-    if (!pred(!(r.comp_status !== 'NONE' || !deepEqual(names, ['PAL_UNWRITTEN']) || !deepEqual(r.vsc_errors[0].args.slice(0, 2), [4, 255])))) {
+    if (!eq(!(r.comp_status !== 'NONE' || !deepEqual(names, ['PAL_UNWRITTEN']) || !deepEqual(r.vsc_errors[0].args.slice(0, 2), [4, 255])), true)) {
       p5.push(`${r.label}: composite ${r.comp_status}, VSC errors ${show(r.vsc_errors.map(D.format_vsc_error))}`);
     }
     const raster = rasters.get(r.label);
     const [, model] = models.get(r.label);
     if (raster && !model.unverified.length && r.device === 'tft' && r.vsc_errors.length) {
       const want = predicted_unwritten(raster);
-      if (!pred(r.vsc_errors[0].value === want)) p5.push(`${r.label}: PAL_UNWRITTEN count ${r.vsc_errors[0].value}, predicted ${want}`);
+      if (!eq(r.vsc_errors[0].value, want)) p5.push(`${r.label}: PAL_UNWRITTEN count ${r.vsc_errors[0].value}, predicted ${want}`);
     }
   }
   for (const r of results) {
@@ -710,7 +694,7 @@ export async function check(mode = 'default', write_notes = false) {
       const tk = r.takeover || {};
       const conn = tk.connect || {};
       const tft = by.get(r.label.replace('-evflayout', ''));
-      if (!pred(!(r.layout_byte !== 0 || !deepEqual(conn.after ?? null, EVF_CONNECT_AFTER[STORE]) || (conn.rpc ?? []).length || !(r.assumed & 1)))) {
+      if (!eq(!(r.layout_byte !== 0 || !deepEqual(conn.after ?? null, EVF_CONNECT_AFTER[STORE]) || (conn.rpc ?? []).length || !(r.assumed & 1)), true)) {
         p6.push(`${r.label}: mode byte ${r.layout_byte}, H-CONNECT ${show(conn.after ?? null)} rpc ${show(conn.rpc ?? null)}, composite assumed ${r.assumed}`);
       }
       const sameAsTft = tft !== undefined && range(0, 3).every((k) => {
@@ -718,13 +702,13 @@ export async function check(mode = 'default', write_notes = false) {
         for (let y = 0; y < 600; y++) crop.set(w.subarray(y * 900, y * 900 + 800), y * 800);
         return bytesEq(r.windows.get(k), crop);
       });
-      if (!pred(!(tft === undefined || sameAsTft))) p6.push(`${r.label}: the layout-0 buffers equal the layout-1 buffers (or no TFT session)`);
+      if (!eq(!(tft === undefined || sameAsTft), true)) p6.push(`${r.label}: the layout-0 buffers equal the layout-1 buffers (or no TFT session)`);
       notes_out.push(`EVFLAYOUT ${r.label} mode byte ${r.layout_byte} after H-CONNECT ${show(conn.after ?? null)} composite sha256 ${wordsSha(r.words)}`);
       continue;
     }
     const tft = by.get(r.label.replace('-evf', ''));
-    if (!pred(tft !== undefined)) { p6.push(`${r.label}: no TFT session to compare`); continue; }
-    for (let layer = 0; layer < 3; layer++) if (!pred(bytesEq(r.windows.get(layer), tft.windows.get(layer)))) p6.push(`${r.label}: GUI layer ${layer} buffer differs from the TFT session's`);
+    if (!eq(tft !== undefined, true)) { p6.push(`${r.label}: no TFT session to compare`); continue; }
+    for (let layer = 0; layer < 3; layer++) if (!eq(bytesEq(r.windows.get(layer), tft.windows.get(layer)), true)) p6.push(`${r.label}: GUI layer ${layer} buffer differs from the TFT session's`);
   }
   group('6 EVF: without the B2 inputs the TFT layout (same GUI buffers as the TFT session, composite == reference); with S-TAKEOVER and H-CONNECT (p1-en-evflayout-A) mode byte 0 at the menu, the 800-wide layout-0 buffers == '
     + 'refs/menuref.mjs (layout 0) (groups 2/3), composite == reference under A15 (group 5)', p6, results.some((r) => r.device === 'evf'));
@@ -736,16 +720,16 @@ export async function check(mode = 'default', write_notes = false) {
     if (STORE === 'native') {
       const persisted = new Map(r.persist.filter((x) => x.why === 'seed').map((x) => [x.id, x.after]));
       const reads = new Map(r.settings.filter(([s, , k]) => k === 'native' && r.seed.has(s)).map(([s, v]) => [s, v]));
-      if (!pred(deepEqual(persisted, r.seed) && deepEqual(reads, r.seed))) p7.push(`${r.label}: S-PERSIST seed ${show(persisted)}, native reads ${show(reads)}, seed ${show(r.seed)}`);
+      if (!eq([persisted, reads], [r.seed, r.seed])) p7.push(`${r.label}: S-PERSIST seed ${show(persisted)}, native reads ${show(reads)}, seed ${show(r.seed)}`);
     } else {
       const reads = new Map(r.settings.filter(([, , k]) => k === 'seed').map(([s, v]) => [s, v]));
-      if (!pred(setEq(new Set(reads.keys()), new Set(r.seed.keys())))) p7.push(`${r.label}: seed reads ${show(reads)}`);
+      if (!eq(setEq(new Set(reads.keys()), new Set(r.seed.keys())), true)) p7.push(`${r.label}: seed reads ${show(reads)}`);
     }
     const [, model] = models.get(r.label);
     const texts = model.elements.filter((e) => e.kind === 'text').map((e) => e.data.text);
     const images = model.elements.filter((e) => e.kind === 'image').map((e) => e.data.image);
-    for (const want of ['Body Battery', 'Hold', '1min', '4h']) if (!pred(texts.includes(want))) p7.push(`${r.label}: reference has no ${show(want)}`);
-    if (!pred(images.includes(6440))) p7.push(`${r.label}: reference has no image 6440`);
+    for (const want of ['Body Battery', 'Hold', '1min', '4h']) if (!eq(texts.includes(want), true)) p7.push(`${r.label}: reference has no ${show(want)}`);
+    if (!eq(images.includes(6440), true)) p7.push(`${r.label}: reference has no image 6440`);
   }
   group(`7 seeded store ${show(SEED)} on page 5: calls and buffers as predicted (groups 2/3); "Body Battery", image 6440, "Hold", "1min", "4h"`, p7, results.some((r) => r.seed && r.seed.size));
 
@@ -754,21 +738,20 @@ export async function check(mode = 'default', write_notes = false) {
   for (const r of results) {
     if (r.cursor === 1) continue;
     const [ref, model] = models.get(r.label);
-    const base = ref.page(r.page, 1, refs.store(r.seed), undefined, STORE === 'native' ? refs.MR.ROW_STATE_DEFAULTS.get(r.page) ?? new Set() : new Set());
+    const base = ref.page(r.page, 1, refs.store(r.seed), undefined, refs.restricted(r.seed));
     const diff = new Set();
     const n = Math.min(model.elements.length, base.elements.length);
     for (let i = 0; i < n; i++) if (!deepEqual(model.elements[i].toJSON(), base.elements[i].toJSON())) diff.add(model.elements[i].child);      // not a predicate: the elements that changed, compared whole with the allowed rows below
     const allowed = new Set(range(1, 8));
-    if (STORE === 'native') {
-      for (const row of refs.MR.ROW_STATE_DEFAULTS.get(r.page) ?? []) if (row === r.cursor - 1) for (const c of [41 + row, 48 + row, 55 + row, 62 + row]) allowed.add(c);      // not a predicate: the allowed row backgrounds (reference data)
-    }
-    if (!pred(diff.size && [...diff].every((c) => allowed.has(c)))) p8.push(`${r.label}: reference elements changed outside the row backgrounds: ${show(sortedItems(diff))}`);
+    for (const row of model.s_rows) if (row === model.cursor_row) for (const c of [41 + row, 48 + row, 55 + row, 62 + row]) allowed.add(c);      // not a predicate: the allowed row backgrounds (reference data)
+    if (!eq(!!(diff.size && [...diff].every((c) => allowed.has(c))), true)) p8.push(`${r.label}: reference elements changed outside the row backgrounds: ${show(sortedItems(diff))}`);
   }
   group('8 cursor rows 3 (page 1) and 7 (page 5): only the row backgrounds change (state and LUT), and on a row with s != 0 its label and value style (7 -> 8); calls and buffers as predicted (groups 2/3)', p8, results.some((r) => r.cursor !== 1));
 
   // ---- 9. negative controls
   const p9 = negative_controls(refs, by, models, rasters);
   group('9 negative controls, each detected: values left-aligned, value list next entry, colour 22 for style 1, row pitch 63, identity LUT on the cursor bar'
+    + (by.has('p3-en-A') ? ', page 3 Monitor Adjust brightness one item off, EVF Adjust auto flag inverted, glyph advance + 1' : '') + (by.has('p4-en-A') ? ', page 4 Bluetooth state 1' : '')
     + (by.has('p1-ja-B') ? ', ja page 1 A reference against B lab' : ' (ja A-against-B control: no p1-ja-B)'), p9);
 
   // ---- 10. unverified
@@ -807,7 +790,7 @@ export async function check(mode = 'default', write_notes = false) {
   group('10 unverified cells, U1 differences, refusals, error-log and S-PROP counts == check_menu_notes.txt', p10, mode === 'default' && STORE === 'native',
     'the notes pin the default matrix with the native store and are compared only there');
 
-  const passed = pred(!failures.length);
+  const passed = eq(failures.length, 0);
   console.log(`${passed ? 'all groups passed' : 'FAILED'} (${failures.length} problem(s), ${results.length} sessions${g2.length ? ' + G2' : ''}, ${Math.round((performance.now() - t0) / 1000)} s)`);
   return passed ? 0 : 1;
 }
@@ -841,13 +824,13 @@ function alignment_vectors(FT) {
   const tup = (v) => (Array.isArray(v) ? [...v] : v);
   for (const [text, box, align, want] of cases) {
     const got = FT.align_box(font, null, text, box, align, 62, 0);
-    if (!pred(deepEqual(got[0], want[0]) && deepEqual(got[1], want[1]))) problems.push(`align ${show(text)} ${show(tup(box))} ${show(tup(align))}: ${show([got[0], got[1]])} != ${show([want[0], want[1]])}`);
+    if (!eq([got[0], got[1]], [want[0], want[1]])) problems.push(`align ${show(text)} ${show(tup(box))} ${show(tup(align))}: ${show([got[0], got[1]])} != ${show([want[0], want[1]])}`);
   }
   try {
     FT.align_box(font, null, 'A', [0, 0, 99, 99], [0, 1], 0, 0);
-    if (!pred(false)) problems.push('align_box predicts a line height of 0');
+    if (!eq(false, true)) problems.push('align_box predicts a line height of 0');
   } catch (e) { if (!isValueError(e)) throw e; }
-  if (!pred(FT.div0(-7, 2) === -3 && FT.div0(7, -2) === -3)) problems.push('div0 does not truncate toward zero');
+  if (!eq([FT.div0(-7, 2), FT.div0(7, -2)], [-3, -3])) problems.push('div0 does not truncate toward zero');
   return problems;
 }
 
@@ -860,15 +843,15 @@ function lut_rule(refs) {
     const n = ref.img.u32(a), ptr = ref.img.u32(a + 8);
     if (ptr && !(ptr >= 0x61000000 && ptr < 0x62000000)) break;
     if (ptr) {
-      if (!pred(n === 256)) problems.push(`LUT ${lut}: n = ${n}, not 256`);
+      if (!eq(n, 256)) problems.push(`LUT ${lut}: n = ${n}, not 256`);
       else if (ref.img.u8(ptr)) nonzero.push([lut, ref.img.u8(ptr)]);      // not a predicate: the maps with map[0] != 0 (image data), counted below
     }
   }
-  if (!pred(nonzero.length === 12)) problems.push(`${nonzero.length} maps with map[0] != 0, expected 12: ${show(nonzero.map((x) => [...x]))}`);
+  if (!eq(nonzero.length, 12)) problems.push(`${nonzero.length} maps with map[0] != 0, expected 12: ${show(nonzero.map((x) => [...x]))}`);
   for (const [lut, m0] of nonzero) {
     for (const [word, want] of [[0, m0], [m0, 0]]) {
       const got = ref.lut_bytes(lut, 0, { kind: 14, word20: word })[0];
-      if (!pred(got === want)) problems.push(`LUT ${lut} word ${word}: table[0] = ${got}, want ${want}`);
+      if (!eq(got, want)) problems.push(`LUT ${lut} word ${word}: table[0] = ${got}, want ${want}`);
     }
   }
   const [lut] = nonzero.length ? nonzero[0] : [27, 0];
@@ -880,27 +863,33 @@ function lut_rule(refs) {
       const table = ref.lut_bytes(lut, 0, { kind: 14, word20: word });
       const want = Uint8Array.from([...mp.map((v) => (v === word ? 0 : v)), ...range(16, 256)]);
       if ((word & 0xFF) >= 16) want[word & 0xFF] = 0;
-      if (!pred(bytesEq(table, want))) problems.push(`LUT ${lut} cut to 16, word 0x${word.toString(16)}: table differs at ${show(range(0, 256).filter((i) => table[i] !== want[i]).slice(0, 4))}`);
+      if (!eq(bytesEq(table, want), true)) problems.push(`LUT ${lut} cut to 16, word 0x${word.toString(16)}: table differs at ${show(range(0, 256).filter((i) => table[i] !== want[i]).slice(0, 4))}`);
       const untyped = ref.lut_bytes(lut, 0, { kind: 12, word20: word });
-      if (!pred(bytesEq(untyped, Uint8Array.from([...mp, ...range(16, 256)])))) problems.push(`LUT ${lut} cut to 16, untyped record: a word rule applied`);
+      if (!eq(bytesEq(untyped, Uint8Array.from([...mp, ...range(16, 256)])), true)) problems.push(`LUT ${lut} cut to 16, untyped record: a word rule applied`);
     }
   } finally { ref.img.u32 = realU32; }
   return problems;
 }
 
-// The reference models cursor-memory values 1..rows only; other values, tabs other than Setup and a type-4 record with
-// string id 0 must be refused, not predicted.
+// The reference's cursor rule (refs/menuref.mjs INPUTS cursor_row) on values outside 1..rows: 0 the last row, past the
+// rows the first (the lab's rows: page 2 0 -> 2 and 5 -> 0, page 1 7 -> 0); a cursor value that is not an integer, tabs
+// other than Setup and a type-4 record with string id 0 must be refused, not predicted.
 function cursor_range(refs) {
   const ref = refs.get('en'), problems = [];
-  for (const [page, cursor] of [[2, 0], [2, 4], [2, 5], [1, 7], [1, -1]]) {
-    try { ref.page(page, cursor); if (!pred(false)) problems.push(`reference predicts page ${page} cursor ${cursor}`); } catch (e) { if (!isValueError(e)) throw e; }
+  for (const [page, cursor, row] of [[2, 0, 2], [2, 4, 0], [2, 5, 0], [1, 7, 0], [1, -1, 0], [1, 6, 5]]) {
+    let got;
+    try { got = ref.page(page, cursor).cursor_row; } catch (e) { if (!isValueError(e)) throw e; got = `refused: ${e.message}`; }
+    if (!eq(got, row)) problems.push(`reference's cursor row on page ${page} for cursor ${cursor}: ${show(got)}, want ${row}`);
   }
-  try { ref.page(1, 3, null, 5); if (!pred(false)) problems.push('reference predicts tab 5 page 1 cursor 3 (the lab draws its labels in styles 7/8)'); } catch (e) { if (!isValueError(e)) throw e; }
-  try { ref.record_widgets(new Map(), 0, 1, { type: 4, id: 0, literal: null, style: 1 }, 8); if (!pred(false)) problems.push('reference predicts a type-4 record with string id 0'); } catch (e) { if (!isValueError(e)) throw e; }
+  for (const cursor of [1.5, null]) {
+    try { ref.page(1, cursor); if (!eq(false, true)) problems.push(`reference predicts page 1 cursor ${cursor}`); } catch (e) { if (!isValueError(e)) throw e; }
+  }
+  try { ref.page(1, 3, null, 5); if (!eq(false, true)) problems.push('reference predicts tab 5 page 1 cursor 3 (the lab draws its labels in styles 7/8)'); } catch (e) { if (!isValueError(e)) throw e; }
+  try { ref.record_widgets(new Map(), 0, 1, { type: 4, id: 0, literal: null, style: 1 }, 8); if (!eq(false, true)) problems.push('reference predicts a type-4 record with string id 0'); } catch (e) { if (!isValueError(e)) throw e; }
   for (const [page, cursor] of [[2, 3], [1, 6], [5, 7]]) {
     try { ref.page(page, cursor); } catch (e) {
       if (!isValueError(e)) throw e;
-      if (!pred(false)) problems.push(`reference refuses page ${page} cursor ${cursor}: ${e.message}`);
+      if (!eq(false, true)) problems.push(`reference refuses page ${page} cursor ${cursor}: ${e.message}`);
     }
   }
   return problems;
@@ -916,12 +905,12 @@ function negative_controls(refs, by, models, rasters) {
   const detected = (elements, label, buffers = true) => {
     const [probs] = compare_calls(s, ref, model, elements);
     if (buffers) probs.push(...compare_buffers(s, new MR.Raster(ref, 'skip').run(elements), model));      // not a predicate: a mode switch: compare_buffers' own predicates decide
-    if (!pred(probs.length)) problems.push(`negative control "${label}" was not detected`);
+    if (!eq(!!probs.length, true)) problems.push(`negative control "${label}" was not detected`);
   };
   const clone = (e, kw = {}) => new MR.Element(e.layer, e.kind, e.child, { ...e.data, ...kw });
   const els = model.elements;
   detected(els.map((e) => (e.kind === 'text' && e.child >= 62 && e.child <= 68 ? clone(e, { align: [0, e.data.align[1]] }) : e)), 'values left-aligned');
-  const nxt = ref.page(1, 1, refs.store(new Map([[21, 1]])), undefined, STORE === 'native' ? MR.ROW_STATE_DEFAULTS.get(1) ?? new Set() : new Set());
+  const nxt = ref.page(1, 1, refs.store(new Map([[21, 1]])), undefined, refs.restricted(new Map([[21, 1]])));
   detected(nxt.elements, 'value lookup takes the next list entry');
   detected(els.map((e) => (e.kind === 'text' && e.data.colour === 13 ? clone(e, { colour: 22 }) : e)), 'colour 22 for style 1');
   const shift = (e) => {
@@ -939,23 +928,58 @@ function negative_controls(refs, by, models, rasters) {
   };
   detected(els.map(shift), 'row pitch 63');
   detected(els.map((e) => (e.kind === 'image' && e.child === 1 ? clone(e, { lut: Uint8Array.from(range(0, 256)) }) : e)), 'identity LUT on the cursor bar');
+  // the adjust rows (handler 0x511bf596) on page 3 and the Bluetooth row (0x511bf765) on page 4 (menu spec section 16)
+  const on = (label, elements, what) => {
+    const sx = by.get(label);
+    if (sx === undefined) return;
+    const [rx, mx] = models.get(label);
+    const [probs] = compare_calls(sx, rx, mx, elements);
+    probs.push(...compare_buffers(sx, new MR.Raster(rx, 'skip').run(elements), mx));      // not a predicate: compare_buffers' own predicates decide
+    if (!eq(!!probs.length, true)) problems.push(`negative control "${what}" was not detected`);
+  };
+  if (by.has('p3-en-A')) {
+    const [r3, m3] = models.get('p3-en-A');
+    const with3 = (seed) => r3.page(3, 1, refs.store(seed), undefined, new Set()).elements;
+    const st = refs.store(null);
+    on('p3-en-A', with3(new Map([[31, st.get(31) === 0 ? 1 : 0]])), 'Monitor Adjust brightness one item off');
+    on('p3-en-A', with3(new Map([[587, st.get(587) === 1 ? 0 : 1]])), 'EVF Adjust auto flag inverted');
+    const glyph0 = new Set(m3.elements.filter((e) => e.kind === 'image' && e.child >= 104 && e.child <= 110).map((e) => e.child));
+    const seen = new Set();
+    on('p3-en-A', m3.elements.map((e) => {
+      if (!(e.kind === 'image' && glyph0.has(e.child))) return e;
+      if (!seen.has(e.child)) { seen.add(e.child); return e; }
+      return clone(e, { x: e.data.x + 1, clip: e.data.clip });
+    }), 'glyph advance + 1');
+  }
+  if (by.has('p4-en-A')) {
+    const [r4] = models.get('p4-en-A');
+    const keep = r4.bt_state;
+    r4.bt_state = 1;
+    try { on('p4-en-A', r4.page(4, 1, refs.store(null), undefined, refs.restricted()).elements, 'Bluetooth state 1'); } finally { r4.bt_state = keep; }
+  }
   const b = by.get('p1-ja-B');
   if (b !== undefined) {
     const [ref_ja, model_ja] = models.get('p1-ja-B');
-    if (!pred(compare_buffers(b, new MR.Raster(ref_ja, 'skip').run(model_ja.elements), model_ja).length)) problems.push('negative control "ja page 1: A reference against the B lab" was not detected');
+    if (!eq(compare_buffers(b, new MR.Raster(ref_ja, 'skip').run(model_ja.elements), model_ja).length > 0, true)) problems.push('negative control "ja page 1: A reference against the B lab" was not detected');
   }
   return problems;
 }
 
 // ---- --mutants
 // Run a check as a child in its own session (process group) with a private TMPDIR. On timeout the whole process group
-// is killed (group_kill) or only the child; the TMPDIR is removed either way. Returns [returncode or null, output, tmp].
+// is killed (group_kill) or only the child; the TMPDIR is removed either way. When this process ends first (Ctrl-C and
+// a SIGTERM do not reach the child's group), the group is killed and the TMPDIR removed.
+// Returns [returncode or null, output, tmp].
 // cmd is an argv, or a function of the TMPDIR path returning one (timeout_cleanup's child names it in its argv).
 export function run_child(cmd, envv, timeout, group_kill = true) {
   const tmp = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'om-emu-check-child-'));
   if (typeof cmd === 'function') cmd = cmd(tmp);
   return new Promise((resolve) => {
     const p = spawn(cmd[0], cmd.slice(1), { env: { ...envv, TMPDIR: tmp }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const off = atEnd(() => {
+      try { process.kill(-p.pid, 'SIGKILL'); } catch { /* gone */ }
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    });
     let out = '', timedOut = false;
     p.stdout.on('data', (d) => { out += d; });
     p.stderr.on('data', (d) => { out += d; });
@@ -965,6 +989,7 @@ export function run_child(cmd, envv, timeout, group_kill = true) {
     }, timeout * 1000);
     p.on('close', (code) => {
       clearTimeout(timer);
+      off();
       fs.rmSync(tmp, { recursive: true, force: true });
       resolve([timedOut ? null : code, out, tmp]);
     });
@@ -1005,34 +1030,35 @@ export async function timeout_cleanup(timeout = 8) {
   for (const group_kill of [true, false]) {
     const code = (fault('menu-cleanup-survivor') ? SURVIVOR : '') + ENDLESS_CHILD;
     const [rc, out, tmp] = await run_child((dir) => [process.execPath, '--input-type=module', '-e', code, '--', dir], process.env, timeout, group_kill);
-    if (!pred(rc === null)) problems.push(`group_kill=${group_kill}: the endless child finished (exit ${rc}): ${out.trim().slice(-300)}`);
-    else if (!pred(out.includes('RUNNING'))) problems.push(`group_kill=${group_kill}: the child did not reach the guest run within ${timeout} s`);
+    if (!eq(rc, null)) problems.push(`group_kill=${group_kill}: the endless child finished (exit ${rc}): ${out.trim().slice(-300)}`);
+    else if (!eq(out.includes('RUNNING'), true)) problems.push(`group_kill=${group_kill}: the child did not reach the guest run within ${timeout} s`);
     const left = await leftover(tmp);
-    if (!pred(!left.length)) problems.push(`group_kill=${group_kill}: processes left ${show(left)}`);
+    if (!eq(left.length, 0)) problems.push(`group_kill=${group_kill}: processes left ${show(left)}`);
     for (const pid of left) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
-    if (!pred(!fs.existsSync(tmp))) problems.push(`group_kill=${group_kill}: ${tmp} left`);
+    if (!eq(!fs.existsSync(tmp), true)) problems.push(`group_kill=${group_kill}: ${tmp} left`);
   }
   return problems;
 }
-async function run_mutants() {
+// jobs: the children's --jobs
+async function run_mutants(jobs) {
   let bad = 0;
   const problems = await timeout_cleanup();
-  const clean = pred(!problems.length);
+  const clean = eq(problems.length, 0);
   bad += clean ? 0 : 1;
-  console.log(`[${clean ? 'ok' : 'FAIL'}] a child spinning the guest on bra . killed on timeout leaves no child and no temporary directory (process-group kill, and child-only kill with the parent-death signal)`);
+  console.log(`[${clean ? 'ok' : 'FAIL'}] a child spinning the guest on bra . killed on timeout leaves no child and no temporary directory (process-group kill, and child-only kill)`);
   for (const p of problems) console.log('      ' + p);
   for (const [name, what] of MUTANTS) {
     const envv = { ...process.env, OM_MENU_MUTANT: name };
-    delete envv.OM_RNG_TAPE;
-    const [rc, text] = await run_child([process.execPath, new URL(import.meta.url).pathname, '--quick'], envv, 900);
+    delete envv.OM_RNG_TAPE; delete envv.OM_CHECK_RESULTS;
+    const [rc, text] = await run_child([process.execPath, fileURLToPath(import.meta.url), '--quick', ...(jobs > 1 ? ['--jobs', String(jobs)] : [])], envv, 900);
     const out = splitlines(text.trim());
     const fails = out.filter((line) => line.startsWith('[FAIL]'));
-    const ok = pred(rc === 1 && !hasStack(out) && out.length && out.at(-1).startsWith('FAILED') && fails.length);
+    const ok = eq(!!(rc === 1 && !hasStack(out) && out.length && out.at(-1).startsWith('FAILED') && fails.length), true);
     bad += ok ? 0 : 1;
     console.log(`[${ok ? 'ok' : 'FAIL'}] mutant ${name} (${what}): exit ${rc}, ${fails.length} [FAIL] group(s); last line ${show(out.length ? cut(out.at(-1), 140) : null)}`);
     if (!ok) console.log(out.slice(-15).map((line) => '      ' + line).join('\n'));
   }
-  const allOk = pred(!bad);
+  const allOk = eq(bad, 0);
   console.log(`${allOk ? 'all mutants reported' : 'FAILED'} (${bad} problem(s))`);
   return allOk ? 0 : 1;
 }
@@ -1059,7 +1085,8 @@ export async function main(argv) {
   STORE = a.store ?? STORE;
   process.env.OM_MENU_STORE = STORE;
   if (a.write_notes && (a.quick || a.full || a.mutants)) a.error('--write-notes pins the default matrix: not with --quick, --full or --mutants');
-  if (a.mutants) return run_mutants();
+  if (a.mutants && a.full) a.error('--mutants runs the quick matrix under each mutant: not with --full');
+  if (a.mutants) return run_mutants(jobs);
   if (a.write_notes && !process.env.OM_NOTES_DIR) a.error('--write-notes: needs OM_NOTES_DIR (the directory to write check_menu_notes.txt in)');
   try {
     return await check(a.quick ? 'quick' : a.full ? 'full' : 'default', !!a.write_notes);
@@ -1070,4 +1097,4 @@ export async function main(argv) {
 }
 
 if (!isMainThread && workerData?.entry === 'check_menu') workerMain();
-else if (import.meta.url === `file://${process.argv[1]}`) runMain('check_menu.mjs', main);
+else if (import.meta.url === mainUrl()) runMain('check_menu.mjs', main);

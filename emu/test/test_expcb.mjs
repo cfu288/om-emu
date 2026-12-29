@@ -1,4 +1,4 @@
-// The EXP callback that writes the AE results (docs/hle-gaps.md 4.2.2), E143, round 1: how far TAKE_EXPOSE's AE
+// The EXP callback that writes the AE results (docs/hle-gaps/4.2.md 4.2.2), E143, round 1: how far TAKE_EXPOSE's AE
 // request for the through start runs natively, and where it stops; round 2 (4.2.3): with cam.c's init native. Addresses
 // are E143's (D unless tagged).
 //   expCallbackSession  two sessions with --take probe and --cpu2 native (camapp 1). Since round 2 the probe brings up
@@ -25,7 +25,7 @@
 //                       0x50585dc2). With cam.c's init (round 2) the driver takes both requests without its pool error
 //                       0x0a103000; 0x0a283000 is logged three times, once by request 8's queue count and twice by
 //                       request 7's posts (the movie sequence's queues are registered by the second init, which does
-//                       not run), and nothing fires the callbacks (docs/hle-gaps.md 4.2.3). On this path its
+//                       not run), and nothing fires the callbacks (docs/hle-gaps/4.2.md 4.2.3). On this path its
 //                       answer to EXP_MOVIE_POST comes after that wait (0x5058cbe7; 0x5058c84a answers 2, 0x5058c963
 //                       0), so TAKE_EXPOSE stays in its receive (0x505539af); the callback's status inputs
 //                       (0x62abd550) and (0x62abd558) are 0, which would give it status 2 (0x5058cd54). Mode 1: the
@@ -36,9 +36,10 @@
 //                       through mode lands in 0x62abd7a0, whose mask 1 makes the callback skip the writer
 //                       (0x505975ba). In neither does the request's callback or the AE result writer 0x50596187 run,
 //                       so S-EXPOSE stays
-//   camDriverSession    round 2 (docs/hle-gaps.md 4.2.3): cam.c natively (below)
-//   camFrontEndSession  round 3 (docs/hle-gaps.md 4.2.5): cam.c's second init against S-CAMFE (below); round 4 (4.2.6):
-//                       cam.c's request 6, the sensor's power-on, natively to the sensor's serial unit
+//   camDriverSession    round 2 (docs/hle-gaps/4.2.md 4.2.3): cam.c natively (below)
+//   camFrontEndSession  round 3 (docs/hle-gaps/4.2.md 4.2.5): cam.c's second init against S-CAMFE (below); round 4 (4.2.6):
+//                       cam.c's request 6, the sensor's power-on, natively past the sensor's serial unit to the
+//                       units' set-up (2026-11-22)
 //   aeReadersSession    S-EXPOSE's readers in a default session (below)
 //   node emu/test/test_expcb.mjs
 import { fileURLToPath } from 'node:url';
@@ -65,8 +66,10 @@ async function session(mode) {
   const { PLAYER_PARSER } = await import('../scenarios/session_replay.mjs');
   const { pack } = await import('../src/util/bytes.mjs');
   const { disasm } = await import('../src/lab/hle.mjs');
-  const env = { rom: loadImage(), resBlock: loadBlock(), nand: loadNand(), createHash, wallClock: () => performance.now() / 1000 };
-  const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, take: 'probe', cpu2: 'native' }, env);
+  // --cpu-faults strict: mode 1's record is the stop at the divide 0x50398ca5 (the lenient default completes it with
+  // A-CPU-DIV0, FIDELITY 3.6)
+  const env = { rom: loadImage(), resBlock: loadBlock(), nand: loadNand(), createHash, wallClock: () => performance.now() / 1000, cpuFaults: 'strict' };
+  const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, camapp: '1', take: 'probe', cpu2: 'native' }, env);
   const out = { mode };
   try {
     pl.open_session();
@@ -106,8 +109,13 @@ async function session(mode) {
     const param = lab.alloc(new Uint8Array(52), 4);
     lab.sim.write(param, Uint8Array.of(mode));
     const msg = lab.alloc(pack('<IIII', 0, 1, 0xA00, param), 4), desc = lab.alloc(pack('<II', msg, 16), 4);
-    out.posted = lab.call(E.olyqewr, { d0: E.take_expose, d1: 0xFFFFFFFF, a0: desc }, null, null, 2000000).d0;
-    try { s.settle('expcb TAKE_EXPOSE 0xa00'); } catch (e) { out.stop = e.message; }
+    // mode 1's stop at the divide comes in the settle or already in the post's call, as CPU 2's answer to the offload
+    // comes before the call's return or after it (the cores' turns at the call's idle points, A-INTERLEAVE): either way
+    // the post was taken (the marks below say how far EXP_MOVIE ran)
+    try {
+      out.posted = lab.call(E.olyqewr, { d0: E.take_expose, d1: 0xFFFFFFFF, a0: desc }, null, null, 2000000).d0;
+      s.settle('expcb TAKE_EXPOSE 0xa00');
+    } catch (e) { out.stop = e.message; }
     out.state = lab.nk.state(tid);
     out.back = s.cpu2.posts.filter((p) => p.fn === h8(0x50573383));
     out.status_word = lab.sim.u32(E.status_word) >>> 0;
@@ -136,7 +144,7 @@ export async function expCallbackSession() {
     ok(r.tid === 88 && r.probe_tid === 88 && r.entry === E.exp_movie.entry && (r.state0 & 0xF) === 4 && r.native
       && E.cpu2_tasks.every(([, , n]) => r.cpu2_starts.includes(n)),
       `mode ${mode}: EXP_MOVIE (task ${r.tid}, ${h8(r.entry)}, state ${r.state0}) waits, EXP_MOVIE2 / 3 run on CPU 2 (${JSON.stringify(r.cpu2_starts)}), EXP's queues are native (${r.native})`);
-    ok(r.posted === 0 && first('launcher')?.kind === 1280 && first('EXP entry')?.kind === 1280 && first('EXP entry')?.callback === h8(0x5059757F),
+    ok((r.posted === 0 || mode === 1 && r.posted === undefined && /fault=6/.test(r.stop ?? '')) && first('launcher')?.kind === 1280 && first('EXP entry')?.kind === 1280 && first('EXP entry')?.callback === h8(0x5059757F),
       `mode ${mode}: command 0xa00 builds the AE request of kind 1280 with the callback 0x5059757f (${JSON.stringify(m.slice(0, 2))})`);
     const off = first('offload to CPU 2');
     ok(off?.fn === h8(0x50556995) && off?.arg === h8(0xA3343900) && r.back.length === 1 && r.back[0].arg === h8(0x2000000) && r.back[0].task === '0x200a',
@@ -171,8 +179,9 @@ export async function expCallbackSession() {
   return { checks, bad };
 }
 
-// Round 2 (docs/hle-gaps.md 4.2.3): cam.c natively, in a default session (camapp 1, no probe, so the switch has no
-// stand-in), every step from the test. (1) cam.c's first init 0x502a49ec (USTART's call at 0x50024aa2, H-CAMINIT's):
+// Round 2 (docs/hle-gaps/4.2.md 4.2.3): cam.c natively, in a default session (camapp 1 then, control camapp 3 on E143
+// since 2026-12-03) on --take stand-in (no probe, so the switch has no stand-in; the native TAKE route, which
+// docs/hle-gaps/4.1.md 4.1.32 measures as the default, runs the init itself, H-CAMINIT), every step from the test. (1) cam.c's first init 0x502a49ec (USTART's call at 0x50024aa2, H-CAMINIT's):
 // it returns 0, its only device accesses are the interrupt controller's for IRQs 146 and 147 (the attach through the
 // timer API 0x50064323 with 8 and 9, offsets 0x248 / 0x24c of each bank), and it builds the request pool: its base word
 // 0x629a71dc goes from 0 to the pool's block (with it 0 the allocator hands out base + 128 x head, address 0, which
@@ -188,7 +197,7 @@ export async function expCallbackSession() {
 // (0x50153844) and queues its item, and is not completed either. The tenth call, the front end's init 0x5016efcd,
 // writes 0x98800340 (which the lab stub keeps) and then the camera clock gate 0x9b500800, which the lab does not model:
 // the session stops there.
-// Round 4 (docs/hle-gaps.md 4.2.6): what request 6's item is. The request is cam_seq_power.c's power-on (the module
+// Round 4 (docs/hle-gaps/4.2.md 4.2.6): what request 6's item is. The request is cam_seq_power.c's power-on (the module
 // the seventh call 0x5019c70f sets up), and this test's records carry the argument 1 (+3), with which the power-on's
 // first event queues cam_mec_ctrl.c's item 13 (0x5019c9bb..0x5019ca00) beside the sensor's power rails; the item asks
 // the mechanism driver's request 34 (0x5010914d from 0x501532d8), whose function 0x50109c7b never runs (that driver
@@ -216,7 +225,7 @@ export async function camDriverSession() {
   const { disasm } = await import('../src/lab/hle.mjs');
   const { pack } = await import('../src/util/bytes.mjs');
   const env = { rom: loadImage(), resBlock: loadBlock(), nand: loadNand(), createHash, wallClock: () => performance.now() / 1000 };
-  const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true }, env);
+  const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, take: 'stand-in' }, env);
   let phase = 'start';
   try {
     pl.open_session();
@@ -232,9 +241,16 @@ export async function camDriverSession() {
     lab.observe(CAM.power_on, (l, r) => power.push(r.d1 >>> 0), 'camdrv power-on event');
     lab.observe(CAM.mec_request, (l, r) => mec.push(`request ${u16(r.a0 >>> 0)}`), 'camdrv mechanism request');
     for (const [at, what] of [[CAM.mec_34, 'request 34 runs'], [CAM.item_done, 'item 13 done']]) lab.observe(at, () => mec.push(what), `camdrv ${what}`);
-    // the device accesses (the lab's lock registers, which the kernel touches throughout, aside)
+    // the device accesses (the lab's lock registers, which the kernel touches throughout, aside) made by the call: on
+    // the lab CPU (the core register 0x8050 names it; the other cores' timer ticks, each bank's acknowledge 0x...714 and
+    // the timer's clear 0x98900400, come between its instructions), in task context (not in an interrupt's handler, the
+    // nest byte KCB +28 0) and in the lab task (not a task an interrupt's exit dispatched to). The calls run with a
+    // task's PSW (H-TASKPSW), so the lab CPU takes its interrupts inside them, as USTART's calls take them on the camera
     let mmio = [];
-    m.setMmioTrace((dir, a, v, w, name, cpu) => { if (cpu === 0 && name !== 'om1.isc-locks') mmio.push({ dir: dir ? 'W' : 'R', a: a >>> 0, name }); });
+    const u32d = (a) => { const b = m.dbgRead(a, 4); return (b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24) >>> 0; };
+    const core = lab.nk.cpu, nest = lab.nk.kcb(28), cur = lab.nk.kcb(96), mine = lab.lt.tcb(lab.lt.tid);
+    const mine_now = () => u32d(0x8050) === core && m.dbgRead(nest, 1)[0] === 0 && u32d(cur) === mine;
+    m.setMmioTrace((dir, a, v, w, name, cpu) => { if (cpu === 0 && name !== 'om1.isc-locks' && mine_now()) mmio.push({ dir: dir ? 'W' : 'R', a: a >>> 0, name }); });
     phase = 'init';
     const head0 = u16(CAM.pool), base0 = lab.sim.u32(CAM.pool_base) >>> 0;
     const rc = lab.call(CAM.init, null, null, null, 20000000).d0 & 0xFFFF, head1 = u16(CAM.pool), base1 = lab.sim.u32(CAM.pool_base) >>> 0;
@@ -250,6 +266,9 @@ export async function camDriverSession() {
       lab.sim.write(rec, Uint8Array.of(id & 0xFF, id >> 8, 0, 1));
       lab.sim.write(rec + 72, pack('<I', CAM.completion - 0x50000000 + 0x60021020));
       const d0 = deferred.length, i0 = items.length, e0 = errlogs.length;
+      // the idle slice before may end with the DISPLAY task waiting for a frame (K-DISPVSYNC), whose settle would run
+      // the frame's interrupts here: settled first, so the trace is the request's
+      s.settle(`camdrv before request ${id}`);
       mmio = [];
       const r = lab.call(CAM.sw, { a0: rec }, null, null, 20000000).d0 & 0xFFFF;
       s.settle(`camdrv request ${id}`);
@@ -288,7 +307,7 @@ export async function camDriverSession() {
   return { checks, bad };
 }
 
-// Round 3 (docs/hle-gaps.md 4.2.5): the probe with its cam_fe opt-in (camapp 1, --take probe, --cpu2 native) runs
+// Round 3 (docs/hle-gaps/4.2.md 4.2.5): the probe with its cam_fe opt-in (camapp 1, --take probe, --cpu2 native) runs
 // cam.c's second init 0x50155357 against S-CAMFE (H-CAMINIT2, src/lab/take.mjs; src/dev/camfe.mjs). (1) It writes
 // S-CAMFE's whole program and attaches the front end's handlers in the interrupt table 0xa32600c0 (IRQ n at +4 n; the
 // handlers below, X), cam_bright.c's per-bit callback tables are in RAM (0x629a7c64: AE1's 15 from 0x5015db6a;
@@ -297,31 +316,18 @@ export async function camDriverSession() {
 // each from 0x629aa520) hold the records 2464 / 2532 of type 7 with +36 0x50170433 and +44 0x5017078f / 0x501707c0 and
 // no unit pointer (+4..+28, which only the fill sets), and the messages +8, +148, +288 and +428 of kinds 4..7 with +120
 // 0x501704ef, which the start loop's entries 0, 1, 53 and 54 hand to the movie sequence's dispatcher (its 0x50198e56,
-// not the frame step's kind 10). (2) TAKE_EXPOSE's 0xa00 (mode 0, as
-// expCallbackSession): EXP_MOVIE gives cam.c requests 8 and 7, which it takes without an error (before: 0x0a283000
-// three times); the movie sequence's kind 1 (0x50198993) keeps request 7's item (0x62a24248) with its state 1
-// (0x62a24244) and posts it, and nothing goes further: the sequence's frame step 0x5019981d (kind 10) never runs, so
-// the front end's entry 0x5016f2ae and cam_bright.c's job queue 0x50165b82 do not either, S-CAMFE takes no access, no
-// frame callback runs and EXP_MOVIE waits on its flag 21 for bit 0x1000.
-// Round 4 (docs/hle-gaps.md 4.2.6): cam.c's request 6, cam_seq_power.c's power-on of the sensor. (3) TAKE_FUNC_CP's
-// start made it with the argument 0 and S-TAKECAM answered it: no event of the power sequence ran. (4) The test makes
-// it of the switch natively as TAKE makes it (argument 0, +72 TAKE's completion 0x502cd4d0): the handler 0x5019c8de
-// takes event 0x10000001 (the watchdog, rail 0, and with the argument 0 the posts of 0x10000010 and 0x10000008), then
-// 4, 0x20 .. 0x400 (rails 1..7: the ports 132, 44, 38, 39, 40, 186, 134, 133 on, after the table's delays 5, 5, 0, 5,
-// 5, 0, 2 and 5 ms), 0x800 and 0x10800000, which turns the camera clocks on (0x5019d213: S-CAMFE takes the gates
-// +0x800 = 0x2000 and 1, +0x870 = 1, +0x008 = 0x700, cam_cpm.c's +0x9a0 / +0x9e0 |= 0x10 and the strobe +0xa08) and
-// port 16; 7 ms later 0x10001000 (port 13), 1 ms later 0x11000000 (ports 14 and 15), whose configuration of SSG1's
-// command unit stops the session at that unit's first register: 0x9b000a04 = 0x2100 written at 0x5019dcb6, 35 ms
-// after the request, with the SSG's register clock on (+0x810 = 1). The kind-7 sender 0x5019d460, the front end's
-// entry and TAKE's completion are not reached
+// not the frame step's kind 10). (2) The sync generator's frame (docs/hle-gaps/4.2.md 4.2.27)
+// runs the movie sequence's frame step 0x5019981d (kind 10). TAKE's own request 6, the sensor's power-on at the start,
+// runs natively: its events and their times are here (cam_seq_power.c: the watchdog and rail 0, 4,
+// 0x20 .. 0x400 with rails 1..7, the ports POWER_PORTS, the rails' eight after the table's delays 5, 5, 0, 5, 5, 0, 2
+// and 5 ms, 0x10800000 with the camera clocks 7 ms before 0x10001000, 0x11000000 1 ms later); test_camfe.mjs
+// camFeSsgSession has the rest of it
 const IRQ_TABLE = 0xA32600C0;
-const POWER = {
-  events: [0x10000001, 0x10000010, 0x10000008, 0x10000004, 0x10000020, 0x10000040, 0x10000080, 0x10000100, 0x10000200, 0x10000400,
-    0x10000800, 0x10800000, 0x10001000, 0x11000000],
-  ports: [132, 44, 38, 39, 40, 186, 134, 133, 16, 13, 14, 15], port: 0x5002357C, sender: 0x5019D460, completion: 0x502CD4D0,
-  clocks: [[0x9B500870, 1], [0x9B500008, 0x700], [0x9B5009A0, 0x10], [0x9B5009E0, 0x10], [0x9B500810, 1]],
-  stop: /stopped at 0x[0-9a-f]+ \(disasm 0x5019dcb6\) fault=2[\s\S]*om1\.camfe UNKNOWN write 0x9b000a04 size 4 value 0x00002100 [\s\S]*SSG1's command unit/,
-};
+const POWER_EVENTS = [0x10000001, 0x10000010, 0x10000008, 0x10000004, 0x10000020, 0x10000040, 0x10000080, 0x10000100, 0x10000200, 0x10000400,
+  0x10000800, 0x10800000, 0x10001000, 0x11000000, 0x10002000, 0x10004000, 0x10008000, 0x10010000];
+// the GIO ports the power-on sets through 0x5002357c (d0 the port, d1 the level), in order: the rails' eight, four more
+// (0x1000's and later events'), and two of those low again at its end (X)
+const POWER_PORTS = [...[132, 44, 38, 39, 40, 186, 134, 133, 16, 13, 14, 15].map((p) => [p, 1]), [14, 0], [15, 0]];
 const FE_IRQS = { 15: 0x501A2478, 16: 0x501A24C2, 17: 0x501A250C, 18: 0x5019E218, 19: 0x501A2EC1, 22: 0x501A2F9F, 24: 0x50195B8E,
   25: 0x501A3BEA, 26: 0x50156528, 27: 0x501919B4, 31: 0x50191DF2, 32: 0x5015789D, 33: 0x501579AA, 34: 0x50157AB7, 35: 0x50157D21,
   36: 0x50157F8B, 37: 0x501581F5, 38: 0x501616F7, 39: 0x5018D3F1, 40: 0x50163408, 41: 0x5016763B, 42: 0x501667C9, 243: 0x5019F0D1,
@@ -335,19 +341,24 @@ export async function camFrontEndSession() {
   const { loadImage, loadBlock, loadNand, createHash } = await import('../checks/lib/env.mjs');
   const { Player } = await import('../src/lab/player.mjs');
   const { PLAYER_PARSER } = await import('../scenarios/session_replay.mjs');
-  const { pack } = await import('../src/util/bytes.mjs');
   const { disasm } = await import('../src/lab/hle.mjs');
   const env = { rom: loadImage(), resBlock: loadBlock(), nand: loadNand(), createHash, wallClock: () => performance.now() / 1000 };
-  const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, take: 'probe', cpu2: 'native' }, env);
+  const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, camapp: '1', take: 'probe', cpu2: 'native' }, env);
   pl.cam_fe = true;
+  // (the power-on begins inside open_session: the ports are observed from the front end's bring-up on)
+  const { TakeProbe } = await import('../src/lab/take.mjs'), bringUp = TakeProbe.prototype.cam_fe_bring_up, ports = [];
+  TakeProbe.prototype.cam_fe_bring_up = function () {
+    this.lab.observe(0x5002357C, (l, r) => ports.push([r.d0 & 0xFFFF, r.d1 & 0xFFFF]), 'camfe port');
+    return bringUp.call(this);
+  };
   try {
     pl.open_session();
     const s = pl.session, lab = s.lab, take = s.camapp.take, fe = take.camfe;
     const u32 = (a) => lab.sim.u32(a) >>> 0, u16 = (a) => { const b = lab.sim.read(a, 2); return b[0] | b[1] << 8; };
     const used = pl.stand_ins_in_use();
     ok(pl.opts().cam_fe === true && ['H-CAMINIT', 'H-CAMINIT2', 'S-CAMFE', 'A-CAMFE-1', 'A-CAMFE-2', 'H-EXPINIT'].every((x) => used.includes(x))
-      && fe && fe.regs.size === 256 && fe.writes === 358 && fe.reads === 40,
-      `the probe runs H-CAMINIT2 against S-CAMFE (${used.filter((x) => /CAM/.test(x))}): ${fe?.regs.size} registers, ${fe?.writes} writes, ${fe?.reads} reads`);
+      && fe && JSON.stringify(take.cam_fe_init) === '{"writes":358,"reads":40,"regs":256}',
+      `the probe runs H-CAMINIT2 against S-CAMFE (${used.filter((x) => /CAM/.test(x))}): ${JSON.stringify(take.cam_fe_init)}`);
     const irqs = Object.entries(FE_IRQS).filter(([n, at]) => disasm(u32(IRQ_TABLE + 4 * Number(n))) !== at).map(([n]) => n);
     ok(!irqs.length, `the front end's handlers are in the interrupt table (wrong: ${irqs.map((n) => `${n}: ${h8(disasm(u32(IRQ_TABLE + 4 * n)))}`)})`);
     ok(disasm(u32(0x629A7C64)) === 0x5015DB6A && disasm(u32(0x629A7C8C)) === 0x5015DDF6 && disasm(u32(0x629A7CE0)) === 0x5015E629,
@@ -364,65 +375,44 @@ export async function camFrontEndSession() {
     ok(!ctx.length, `the front end's ${FE_CONTEXTS.count} contexts: records 2464 / 2532 of type 7 with their +36 / +44 and no unit pointer, messages of kinds 4..7 (wrong: ${ctx.slice(0, 6)})`);
     const seen = [];
     for (const [at, what] of [[0x5016F2AE, 'front end'], [0x50165B82, 'job'], [SEQ.step, 'frame step']]) lab.observe(at, () => seen.push(what), `camfe ${what}`);
-    const c0 = { native: take.cam.native.length, errlogs: take.cam.errlogs.length, waits: take.cam.waits.length }, w0 = fe.writes, r0 = fe.reads;
-    const param = lab.alloc(new Uint8Array(52), 4);
-    const msg = lab.alloc(pack('<IIII', 0, 1, 0xA00, param), 4), desc = lab.alloc(pack('<II', msg, 16), 4);
-    lab.call(E.olyqewr, { d0: E.take_expose, d1: 0xFFFFFFFF, a0: desc }, null, null, 2000000);
-    s.settle('camfe TAKE_EXPOSE 0xa00');
     const idle = (ms) => { const to = lab.lab_time() + ms * 1e6; while (lab.lab_time() < to) s.idle_slice(Math.min(to, lab.lab_time() + 50e6)); };
+    // TAKE's own request 6 at the start, to its completion
     idle(300);
-    const native = take.cam.native.slice(c0.native), w = take.cam.waits.slice(c0.waits).at(-1);
-    const r7 = native.find((x) => x.id === 7)?.record;
-    ok(JSON.stringify(native.map((x) => `${x.task} ${x.id}`)) === JSON.stringify(['EXP_MOVIE 8', 'EXP_MOVIE 7']) && take.cam.errlogs.length === c0.errlogs,
-      `cam.c takes EXP_MOVIE's requests 8 and 7 with no error (${JSON.stringify(native.map((x) => x.id))}, logs ${take.cam.errlogs.slice(c0.errlogs).map(h8)})`);
-    ok(r7 === E.frame_record && u16(SEQ.state) === 1 && u32(SEQ.item) !== 0,
-      `the movie sequence keeps request 7's item ${h8(u32(SEQ.item))} with its state ${u16(SEQ.state)} (want 1)`);
-    ok(!seen.length && fe.writes === w0 && fe.reads === r0, `no frame step, front-end entry or unit job follows (${seen}), S-CAMFE untouched (${fe.writes - w0} writes, ${fe.reads - r0} reads)`);
-    ok(!take.cam.frames.length && !take.cam.answers.length && w?.flag === 21 && w?.bits === 0x1000 && (lab.nk.state(take.exp_tid) & 0xF) === 4,
-      `no frame callback (${take.cam.frames}), no answer (${take.cam.answers.length}); EXP_MOVIE waits on flag ${w?.flag} for ${h8(w?.bits)}`);
-    // round 4 (3): TAKE's own request 6 at the start, which S-TAKECAM answered
     const r6 = take.requests.filter((x) => x.dir === 'out' && x.queue === null && x.command === 6);
-    ok(r6.length === 1 && r6[0].task === 'TAKE_FUNC_CP' && r6[0].parameter === 0 && /^accepted \(0\), then its completion/.test(r6[0].answer) && !take.cam.power.length,
-      `TAKE_FUNC_CP's start made request 6 with the argument ${r6[0]?.parameter} (want 0), S-TAKECAM answered it (${r6[0]?.answer}) and no power-sequence event ran (${take.cam.power.length})`);
-    // round 4 (4): the same request natively
-    const ports = [], reached = [];
-    lab.observe(POWER.port, (l, r) => ports.push([r.d0 & 0xFFFF, r.d1 & 0xFFFF]), 'camfe port');
-    lab.observe(POWER.sender, () => reached.push('kind-7 sender'), 'camfe kind-7 sender');
-    lab.observe(POWER.completion, () => reached.push('TAKE\'s completion'), 'camfe completion');
-    const rec = lab.alloc(new Uint8Array(192), 4), w1 = fe.writes, r1 = fe.reads, e1 = take.cam.errlogs.length;
-    lab.sim.write(rec, Uint8Array.of(6, 0, 0, 0));
-    lab.sim.write(rec + 72, pack('<I', POWER.completion - 0x50000000 + 0x60021020));
-    const rc = lab.call(E.cam_switch, { a0: rec }, null, null, 20000000).d0 & 0xFFFF;
-    s.settle('camfe request 6');
-    let stop = null;
-    try { idle(100); } catch (e) { stop = e.message; }
-    const on = take.cam.power.filter((x) => x.what === 'on'), events = on.map((x) => x.event), at = new Map(on.map((x) => [x.event, x.t_ns]));
-    const rails = take.cam.power.filter((x) => x.what === 'rail').map((x) => x.step);
-    ok(rc === 0 && JSON.stringify(events) === JSON.stringify(POWER.events) && JSON.stringify(rails) === JSON.stringify([0, 1, 2, 3, 4, 5, 6, 7]),
-      `request 6 natively (argument 0): the power-on takes the events ${events.map(h8)} (want ${POWER.events.map(h8)}) and runs the rail steps ${rails}`);
-    ok(JSON.stringify(ports) === JSON.stringify(POWER.ports.map((p) => [p, 1])), `the ports it turns on, in order: ${ports.map(([p, v]) => `${p}=${v}`)} (want ${POWER.ports})`);
-    const ms = (a, b) => (at.get(b) - at.get(a)) / 1e6, dt = [ms(0x10000001, 0x10800000), ms(0x10800000, 0x10001000), ms(0x10001000, 0x11000000)].map((x) => Math.round(x));
-    ok(JSON.stringify(dt) === JSON.stringify([27, 7, 1]), `the rails take ${dt[0]} ms (want 27: 5 + 5 + 0 + 5 + 5 + 0 + 2 + 5), then ${dt[1]} ms and ${dt[2]} ms (want 7 and 1)`);
-    ok(POWER.clocks.every(([a, v]) => fe.regs.get(a) === v) && fe.writes - w1 === 8 && fe.reads - r1 === 3,
-      `S-CAMFE takes the power-on's clock enables (${POWER.clocks.map(([a]) => `${h8(a)} = ${h8(fe.regs.get(a) ?? 0xFFFFFFFF)}`)}; ${fe.writes - w1} writes, ${fe.reads - r1} reads, want 8 and 3)`);
-    ok(stop !== null && POWER.stop.test(stop) && !reached.length && !seen.length && take.cam.errlogs.length === e1,
-      `it stops at SSG1's command unit (${String(stop).replace(/\s+/g, ' ').slice(0, 330)}); reached ${JSON.stringify(reached)} ${JSON.stringify(seen)} (want nothing), cam.c logs ${take.cam.errlogs.slice(e1).map(h8)}`);
+    const on = take.cam.power.filter((x) => x.what === 'on'), at = new Map(on.map((x) => [x.event, x.t_ns])), rails = take.cam.power.filter((x) => x.what === 'rail').map((x) => x.step);
+    ok(r6.length === 1 && r6[0].task === 'TAKE_FUNC_CP' && r6[0].parameter === 0 && r6[0].answer === 'native' && fe.frame.on && !take.cam.errlogs.length,
+      `TAKE_FUNC_CP's start made request 6 with the argument ${r6[0]?.parameter} (want 0), it runs natively (${r6[0]?.answer}) and the frame runs`);
+    ok(JSON.stringify(on.map((x) => x.event).slice(0, 18)) === JSON.stringify(POWER_EVENTS) && JSON.stringify(rails) === '[0,1,2,3,4,5,6,7]',
+      `the power-on takes the events ${on.map((x) => h8(x.event))} (want ${POWER_EVENTS.map(h8)} and the front end's) and runs the rail steps ${rails}`);
+    const ms = (a, b) => Math.round((at.get(b) - at.get(a)) / 1e6), dt = [ms(0x10000001, 0x10800000), ms(0x10800000, 0x10001000), ms(0x10001000, 0x11000000)];
+    ok(JSON.stringify(dt) === '[27,7,1]', `the rails take ${dt[0]} ms (want 27: 5 + 5 + 0 + 5 + 5 + 0 + 2 + 5), then ${dt[1]} ms and ${dt[2]} ms (want 7 and 1)`);
+    ok(JSON.stringify(ports) === JSON.stringify(POWER_PORTS), `the power-on sets the ports ${JSON.stringify(ports)} (want ${JSON.stringify(POWER_PORTS)})`);
+    const n = (w) => seen.filter((x) => x === w).length;
+    ok(n('frame step') >= 25 && n('front end') === 2 && take.cam.frames.length === 0,
+      `the frame runs the sequence's frame step (${n('frame step')}) and the power-on's kind-7 sender the front end's entry twice (${n('front end')}); with no request of EXP's no frame callback comes (${take.cam.frames.length})`);
   } catch (e) { bad.push(`camFrontEndSession: ${e.message.slice(0, 600)}`); }
+  TakeProbe.prototype.cam_fe_bring_up = bringUp;
   pl.close_session();
   return { checks, bad };
 }
 
-// S-EXPOSE's readers in a default session (camapp 1, no probe): every property read of the three AE result objects
+// S-EXPOSE's readers in a session without the probe, under camapp 1 and under control camapp 3 (E143's default):
+// every property read of the three AE result objects
 // 0xc12a / 0xc0ba / 0xc0ca through the getter 0x500417da, every set through 0x5004188b, the application's get by
 // index 0x503ee3c8 for their indices 4011..4013 (the list 0x606239e4 + 2 (index - 4000)) and every run of the plan
 // take_expose_calculate 0x50597e82, over a pass of S-EXPOSE again, an idle, a live view, S1, S2, the menu, a mode
 // change P -> A and playback. The objects are read only by the plan's reader 0x50598688 (its gets at 0x505986c4,
 // 0x505986f2, 0x50598721) and by the index get (its get at 0x503ef275); the plan runs from S-EXPOSE's call and
 // natively through the API 0x20009 (0x50597dc0's call at 0x50597df5) at the mode change, where the index get runs too
-// (called at 0x503eec39); only S-EXPOSE sets them, and the AE result writer 0x50596187 never runs. The records name
-// each call by its return address (mdr), as below
+// (called at 0x503eec39); only S-EXPOSE sets them, through one call of the AE result writer 0x50596187, which nothing
+// else runs. Under camapp 3 the
+// application calls the API natively at the idle after S-EXPOSE and in playback as well (X: once at the idle, five
+// times each at the mode change and in playback), still from 0x50597dfa, and with TAKE native (--take native, the
+// default docs/hle-gaps/4.1.md 4.1.32 measures) TAKE_EXPOSE runs it once at S1 through 0x50597e29 (return 0x50597e63;
+// its ten callers are TAKE_EXPOSE's code, 0x50592311..0x50593c27, D). The records name each call by its return address (mdr), as below
+const WRITER_SETS = [0x505961A3, 0x505961BD, 0x505961F2].map(h8);   // the writer's sets of the three objects
 const READERS = new Set([0x505986CB, 0x505986F9, 0x50598728, 0x503EF27C].map(h8));
-export async function aeReadersSession() {
+export async function aeReadersSession(camapp = '1') {
   const bad = [];
   let checks = 0;
   const ok = (cond, what) => { checks++; if (!cond) bad.push(what); };
@@ -431,19 +421,23 @@ export async function aeReadersSession() {
   const { PLAYER_PARSER } = await import('../scenarios/session_replay.mjs');
   const { disasm, CALLER } = await import('../src/lab/hle.mjs');
   const env = { rom: loadImage(), resBlock: loadBlock(), nand: loadNand(), createHash, wallClock: () => performance.now() / 1000 };
-  const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true }, env);
-  const IDS = [0xC12A, 0xC0BA, 0xC0CA];
+  const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, camapp }, env);
+  const IDS = [0xC12A, 0xC0BA, 0xC0CA], tag = `camapp ${camapp}`;
   const rec = [];
-  let phase = 'start';
+  let phase = 'start', takeNative = false, still = false, mainTcb = null;
   try {
     pl.open_session();
     const s = pl.session, lab = s.lab;
+    takeNative = s.opts.take === 'native';
+    still = !!s.camapp?.take?.still;
+    const mt = lab.sim.read(0x60042DFC, 2);                                        // TAKE_MAIN's tid word (take.mjs TAKE_E143.main)
+    mainTcb = lab.nk.tcb(mt[0] | mt[1] << 8) >>> 0;
     const harness = (r) => { const d = (r.mdr >>> 0) - (CALLER >>> 0); return d >= 0 && d < 0x100; };   // the lab's own call (S-EXPOSE)
     const from = (r) => (harness(r) ? 'lab' : h8(disasm(r.mdr)));
     lab.observe(0x500417DA, (l, r) => { if (IDS.includes(r.d0 & 0xFFFF)) rec.push({ phase, what: 'get', id: r.d0 & 0xFFFF, from: from(r) }); }, 'expcb get');
     lab.observe(0x5004188B, (l, r) => { if (IDS.includes(r.d0 & 0xFFFF)) rec.push({ phase, what: 'set', id: r.d0 & 0xFFFF, from: from(r) }); }, 'expcb set');
     lab.observe(0x503EE3C8, (l, r) => { const i = r.d0 & 0xFFFF; if (i >= 4011 && i <= 4013) rec.push({ phase, what: 'index get', index: i, from: from(r) }); }, 'expcb index');
-    lab.observe(0x50597E82, (l, r) => rec.push({ phase, what: 'plan', from: from(r) }), 'expcb plan');
+    lab.observe(0x50597E82, (l, r) => rec.push({ phase, what: 'plan', from: from(r), main: (l.sim.u32(l.nk.kcb(96)) >>> 0) === mainTcb }), 'expcb plan');
     lab.observe(0x50596187, (l, r) => rec.push({ phase, what: 'writer', from: from(r) }), 'expcb writer');
     const idle = (ms) => { const to = lab.lab_time() + ms * 1e6; while (lab.lab_time() < to) { s.idle_slice(Math.min(to, lab.lab_time() + 50e6)); s.frame(); } };
     const press = (k, ms) => { s.key(k, 'down'); s.camapp.pump(); idle(100); s.key(k, 'up'); s.camapp.pump(); idle(ms); };
@@ -459,13 +453,25 @@ export async function aeReadersSession() {
   pl.close_session();
   const gets = rec.filter((x) => x.what === 'get'), sets = rec.filter((x) => x.what === 'set');
   const plans = rec.filter((x) => x.what === 'plan'), index = rec.filter((x) => x.what === 'index get');
-  ok(gets.length > 0 && gets.every((x) => READERS.has(x.from)), `the AE result objects are read only by the plan and the index get: ${JSON.stringify([...new Set(gets.map((x) => `${x.phase} ${x.from}`))])}`);
-  ok(sets.length === 3 && sets.every((x) => x.from === 'lab') && !rec.some((x) => x.what === 'writer'),
-    `only S-EXPOSE sets them (${sets.length} sets: ${JSON.stringify([...new Set(sets.map((x) => x.from))])}) and the writer 0x50596187 never runs`);
-  const native = plans.filter((x) => x.from !== 'lab');
-  ok(native.length > 0 && native.every((x) => x.phase === 'mode' && x.from === h8(0x50597DFA)) && plans.filter((x) => x.from === 'lab').length === 1,
-    `the plan runs natively only at the mode change, from 0x50597dfa (${JSON.stringify(plans.map((x) => `${x.phase} ${x.from}`))})`);
-  ok(index.length === 3 && index.every((x) => x.phase === 'mode' && x.from === h8(0x503EEC3E)), `the index get reads them only at the mode change (${JSON.stringify(index)})`);
+  ok(gets.length > 0 && gets.every((x) => READERS.has(x.from)), `${tag}: the AE result objects are read only by the plan and the index get: ${JSON.stringify([...new Set(gets.map((x) => `${x.phase} ${x.from}`))])}`);
+  const writers = rec.filter((x) => x.what === 'writer').map((x) => x.from);
+  ok(JSON.stringify(sets.map((x) => x.from)) === JSON.stringify(WRITER_SETS) && JSON.stringify(writers) === '["lab"]',
+    `${tag}: only S-EXPOSE sets them, by one call of the writer 0x50596187: the sets from ${JSON.stringify(sets.map((x) => x.from))}, the writer called from ${JSON.stringify(writers)}`);
+  // (with TAKE native, docs/hle-gaps/4.1.md 4.1.32, TAKE_EXPOSE's own S1 work runs the plan once more, through
+  // 0x50597e29, which only TAKE_EXPOSE's code calls, D: its return 0x50597e63)
+  // (with TAKE_MAIN's still states natively, take_still, the default since docs/hle-gaps/4.1.md 4.1.33 round 3,
+  // TAKE_MAIN itself runs it twice more in the shot through TAKE's 0x5039f656, the function api_rec's API 0x20009
+  // calls (its call 0x50597dc0 returns at 0x5039f683, the plan's call at 0x50597df5, returning to 0x50597dfa):
+  // once at StlTake's end, after BC_EXEC 25, and once in StlEnd2, after its take-complete event 0x04080033; X,
+  // 2026-12-05, TAKE_MAIN's task 107, entry 0x503996c3. On the hold route TAKE_MAIN runs no still state and no such call)
+  const native = plans.filter((x) => x.from !== 'lab'), phases = camapp === '1' ? ['mode'] : ['idle', 'mode', 'play'];
+  const takeExpose = native.filter((x) => x.from === h8(0x50597E63));
+  const takeMain = native.filter((x) => x.main && x.from === h8(0x50597DFA));
+  ok(native.some((x) => x.phase === 'mode') && native.every((x) => (phases.includes(x.phase) && x.from === h8(0x50597DFA) && !x.main) || takeExpose.includes(x) || takeMain.includes(x))
+    && takeExpose.length === (takeNative ? 1 : 0) && takeExpose.every((x) => x.phase === 'S1 S2') && takeMain.length === (still ? 2 : 0) && takeMain.every((x) => x.phase === 'S1 S2')
+    && plans.filter((x) => x.from === 'lab').length === 1,
+    `${tag}: the plan runs natively only in ${phases}, from 0x50597dfa${takeNative ? ', and once at S1 from TAKE_EXPOSE\'s 0x50597e63' : ''}${still ? ', and twice in the shot from TAKE_MAIN\'s still states' : ''} (${JSON.stringify(plans.map((x) => `${x.phase} ${x.from}${x.main ? ' TAKE_MAIN' : ''}`))})`);
+  ok(index.length === 3 && index.every((x) => x.phase === 'mode' && x.from === h8(0x503EEC3E)), `${tag}: the index get reads them only at the mode change (${JSON.stringify(index)})`);
   return { checks, bad };
 }
 
@@ -479,7 +485,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const f = await camFrontEndSession();
   console.log(`cam.c's second init against S-CAMFE: ${f.checks - f.bad.length}/${f.checks}`);
   f.bad.forEach((x) => console.log('  ', x));
-  const a = await aeReadersSession();
+  const a1 = await aeReadersSession('1'), a3 = await aeReadersSession('3');
+  const a = { checks: a1.checks + a3.checks, bad: [...a1.bad, ...a3.bad] };
   console.log(`S-EXPOSE's readers: ${a.checks - a.bad.length}/${a.checks}`);
   a.bad.forEach((x) => console.log('  ', x));
   process.exit(r.bad.length || c.bad.length || f.bad.length || a.bad.length ? 1 : 0);

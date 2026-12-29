@@ -26,11 +26,12 @@
 //                   on E143 'OM SYSTEM'), FSInfo's free count against the FAT's; the firmware's
 //                   remaining shots and movie time from the card (the queries S-CARD answered before), smaller on a 4 GiB
 //                   card; a saved card (env.card) mounts in the next session without a format, and a player keeps
-//                   its card across a power cycle; S2 with the live view writes the picture's file (S-RECFILE; on
-//                   E143, E146, E147, the E118 family and the E144 family but E145 and E132 REC_FILE natively, the
-//                   clock set first): its directory entry, size and bytes
+//                   its card across a power cycle; S2 with the live view writes the picture's file (REC_FILE
+//                   natively on every body, the clock set first; S-RECFILE where a body has no rec_native): its
+//                   directory entry, size and bytes
 //                   read back independently (natively the firmware's header, its Make, the body's Model and Exif
-//                   version, dates, maker notes and thumbnail slot read by refs/exif.mjs, then the lab's stream;
+//                   version, dates, maker notes and thumbnail slot read by refs/exif.mjs (its length S-JPEGENC's
+//                   thumbnail's where REC_IMAGE runs natively, else 0), then the lab's stream;
 //                   REC_IMAGE's own task made it from S-RECREQ's packet: the encode in task 28 (S-JPEGENC from
 //                   ImageParam's parameter set on; before it no error log: ImageParam's four sources find their
 //                   buffers in the shot H-SHOTALLOC allocated, whose id, entry and record are checked, and its
@@ -39,12 +40,15 @@
 //                   E147 at the creative dial's start, COLOR, 11: the extension's apply, the constructor and the
 //                   second step's stub for bit 19, which the create sets), kind and option 0, the second step once,
 //                   the other constructors and stubs, the library's run, its generic kind handler,
-//                   TAKE's shot-record fill and takepic never, the per-shot EXIF fill once as the observers'
+//                   TAKE's shot-record fill once (H-TAKEFILLS), takepic never, the per-shot EXIF fill once as the observers'
 //                   control), the header area cleared by the imgpro unit's fill natively, REC_FILE's reply, pAlive
-//                   cleared, the aspect from the setting and the ISO from the record's +38174 0, the EXIF set run
-//                   natively once after H-RECPRECON (its resolution, zoom ratio and its conversions of the template's
-//                   zero exposure in the file; a fresh block with the clock moved gets the new date from the set and
-//                   none without it), on E143, E146 and E147; on the E118 family REC_FILE's own four requests to the file module
+//                   cleared, the aspect from the setting and the ISO from the record's +38174 (REC_IMAGE's converter's
+//                   answer at the rule's place for the Sv, its 320 for Sv 1706 the control), the EXIF set run
+//                   natively once after IMG_PRECON's init (H-RECPRECON's, H-EXPINIT's on TAKE's native route; its
+//                   resolution, zoom ratio and its conversions of the template's zero exposure in the file; a fresh block with the clock moved gets the new date from the set and
+//                   none without it), H-TAKEFILLS and S-EXIFPRM in the list where they ran (on TAKE's native route
+//                   neither, both counts 0; the same recorder as the stand-in route's lists both; 4.3.55), on E143,
+//                   E146 and E147; on the E118 family REC_FILE's own four requests to the file module
 //                   each answered 0, its own cluster allocation of the file's bytes and its reply taken, the whole
 //                   stream after the header, the directory entry's stamp the clock's, then a second picture, PLAY
 //                   and back and a third: the firmware's own numbers, counts, clusters and the FAT's free count
@@ -57,19 +61,19 @@
 //                   and back in (S-MEDIA): the drive unmounted and the screen without the counts, then mounted again
 //                   by the firmware with the counts back
 //   storageSdxc     (firmware) blank 64 and 128 GiB SDXC cards on the body of OM_EMU_MODEL: formatted and mounted by
-//                   the firmware, read back independently whichever file system it chose (refs/volume.mjs) and
+//                   the firmware as exFAT, read back independently (refs/volume.mjs) and
 //                   consistent, S2's file found with its bytes, the remaining shots counted; where the body runs the
 //                   HLS media side, on a 64 GiB card Card Formatting from the menu (the volume formatted again with
 //                   the file system it had, consistent, the counts reset) and the card out and in (unmounted, then
-//                   mounted again without a format, the counts back); what the firmware chose (exFAT on E143,
-//                   docs/hle-gaps.md 4.8.6: the layout, the cluster size), the lab times and the counts are reported
+//                   mounted again without a format, the counts back); what the firmware chose (docs/hle-gaps/4.8.md
+//                   4.8.6: the layout, the cluster size), the lab times and the counts are reported
 //                   as notes
-//   storageHls      (firmware, --hls) the HLS media side alone on the body of OM_EMU_MODEL (the E118 family's and
-//                   the E144 family's: Format from Card Setup, then S2's picture on the formatted card; the card out,
-//                   the camera's no-card state, the card in, its count back, then S2's picture on it; E143's line:
-//                   Card Formatting, the card out and in)
+//   storageHls      (firmware, --hls) the HLS media side alone on the body of OM_EMU_MODEL (bin/test.mjs: E139 and
+//                   E140, which have no --session run; the E118 and E144 families' line: Format from Card Setup, then
+//                   S2's picture on the formatted card; the card out, the camera's no-card state, the card in, its
+//                   count back, then S2's picture on it; E143's line: Card Formatting, the card out and in)
 //   storageSlots    (firmware, --slot2) the second card slot on the body of OM_EMU_MODEL (card_fs.second_slot: E143,
-//                   E146; docs/hle-gaps.md 4.8.12): with one card the SD driver's detect, the drive status and the
+//                   E146; docs/hle-gaps/4.8.md 4.8.12): with one card the SD driver's detect, the drive status and the
 //                   media status give slot 2 empty, its port gets no command, S-CARD's media flags are 1 and 0, the
 //                   firmware's remaining shots are 0 with the save slot at slot 2 and S2 makes no file there, and
 //                   the first slot's card is refused for the second; with two cards both mount, each from its own
@@ -77,25 +81,40 @@
 //                   save slot (read back independently on that card alone), each card goes out and in while the
 //                   camera runs; a blank card put into the empty slot stays unformatted (out and in again too) until
 //                   Card Formatting formats it from the menu, and the player keeps it for its next session; the
-//                   double-slot save modes stop the session; on E143 under control camapp 3 the firmware's own media
+//                   double-slot save modes record on both cards (Dual Same; Dual Independent on E143 and E146, with
+//                   the slots' settings alike one image, different two, each card its own: docs/hle-gaps/4.8.md
+//                   4.8.14, 4.8.20, 4.8.24, 4.8.28); on E143 under control camapp 3 the firmware's own media
 //                   manager does the same: one card, its menu camapp 1's, a blank card in and out; two cards mounted
 //                   by it, S2 on the second, the second out and in
-//   node emu/test/test_storage.mjs [--session] [--sdxc] [--hls] [--slot2]
+//   node emu/test/test_storage.mjs [--session] [--sdxc] [--hls] [--slot2]      (no part named: the units)
 import { SdCard, NO_RESPONSE, SECTOR, crc7, r2Words, cardImage, cardFromImage, cardSectors, memorySlot } from '../src/lab/sdcard.mjs';
 import { FatVolume, mbrPartition } from '../refs/fat.mjs';
+import { openCardFs } from '../src/lab/cardfs.mjs';
 import { ExfatVolume } from '../refs/exfat.mjs';
 import { openVolume } from '../refs/volume.mjs';
 import { jpegOfFrame } from '../src/lab/jpeg.mjs';
 import { decodeJpeg } from '../refs/jpeg.mjs';
 import { readExif, jpegSegments } from '../refs/exif.mjs';
+import { recordOf, foldFile } from './test_exifold.mjs';
 import { MODELS } from '../src/fw/models.mjs';
-import { screenTexts, rowsOf, bandColour, cursorOf, MenuWalk, TEXT_LAYER, CLEAR_COLOUR } from '../src/lab/menuwalk.mjs';
+import { CamApp } from '../src/lab/camapp.mjs';
+import { FACTS } from '../src/fw/ports.mjs';
+import { screenTexts, rowsOf, bandColour, cursorOf, canvasOf, MenuWalk, TEXT_LAYER, CLEAR_COLOUR } from '../src/lab/menuwalk.mjs';
 
 const throwsLike = (fn, re) => { try { fn(); return false; } catch (e) { return re.test(e.message); } };
 const cmd = (index, rt, acmd = false) => index | (acmd ? 0x40 : 0) | rt << 8;
 // the remaining-shots and movie time queries (S-CARD's queries before: camapp.mjs SHOTS_QUERY, MOVIE_TIME_QUERY), at
 // the model's addresses (A: src/fw/model.mjs)
-const cardQueries = (A) => ({ SHOTS: A(0x50419164), MOVIE: A(0x5042DA58) });
+export const cardQueries = (A) => ({ SHOTS: A(0x50419164), MOVIE: A(0x5042DA58) });
+// ExposureTime, FNumber, ISO and FocalLength of a picture of the default scene (EV 12) where the lab converts the plan
+// for the file (src/lab/rec.mjs exif_values; X, 2026-12-23, and the shooting screen's shutter, f-number and ISO on the
+// same frame): the E144 family, the older bodies and E122 (its compensation dial at 0 EV; 1/100 F3.5 at +2.7) 1/250
+// F5.6, E118's and E120's f-number rounded down, and the built-in lenses' wide end at 4.5 mm
+const SHOWN = [[1, 250], [56, 10], 200, [25, 1]], SHOWN_E118 = [[1, 250], [50, 10], 200, [25, 1]], SHOWN_TG = [[1, 500], [28, 10], 100, [450, 100]];
+const EXIF_SHOWN = {
+  ...Object.fromEntries(['E144', 'E148', 'E139', 'E134', 'E137', 'E142', 'E140', 'E125', 'E130', 'E133'].map((m) => [m, SHOWN])),
+  E118: SHOWN_E118, E120: SHOWN_E118, E122: SHOWN, E145: SHOWN_TG, E129: SHOWN_TG, E132: SHOWN_TG,
+};
 // What each body's firmware writes in the file's Exif where REC_FILE runs natively (src/lab/rec.mjs): IFD0's Model
 // and the Exif version (X, read by refs/exif.mjs and exiftool, 2026-11-08; the Model strings are in each image, D:
 // E143 'OM-1' at body 0x76da8, E146 'OM-1MarkII' at 0x8c300, E147 'OM-3' at 0x74a84), the maker notes' 'OM SYSTEM'
@@ -107,16 +126,20 @@ const cardQueries = (A) => ({ SHOTS: A(0x50419164), MOVIE: A(0x5042DA58) });
 // header maker alone, 2026-11-11 with REC_FILE natively; refs/exif.mjs): the Make and Model the EXIF template's init
 // takes from the settings store (the Model strings are in each image, D: E122 'PEN-F' at 0x6009698c, E118 'E-M5MarkII'
 // at 0x600a8560, E120 'E-M10MarkII' at 0x600a5bec; E118's Make is not a string of its main block, X), the Exif version
-// '0230', the maker notes' 'OLYMPUS' and no XMP on all three
+// '0230', the maker notes' 'OLYMPUS' and no XMP on all three; E145's and E132's (X, 2026-11-16, refs/exif.mjs and
+// exiftool: recFileQueue's inlined loop and recFileInline's destination record; the Model strings in each image, D:
+// E145 'TG-7' at 0x5f420, E132 'TG-5K' at 0x5cda8), E145's as E144's (Make 'OM Digital Solutions', 'OM SYSTEM',
+// XMP), E132's as the six (its maker notes' CameraType2 'TG-5')
 const OM = { make: 'OM Digital Solutions', notes: 'OM SYSTEM', xmp: true }, OLY = { make: 'OLYMPUS CORPORATION', notes: 'OLYMPUS', xmp: false };
 const EXIF_BODY = { E143: { model: 'OM-1', version: '0231', ...OM }, E146: { model: 'OM-1MarkII', version: '0231', ...OM }, E147: { model: 'OM-3', version: '0300', ...OM },
   E144: { model: 'OM-5', version: '0231', ...OM }, E148: { model: 'OM-5MarkII', version: '0300', ...OM }, E139: { model: 'E-M1MarkIII', version: '0231', ...OLY },
   E134: { model: 'E-M1X', version: '0231', ...OLY }, E137: { model: 'E-M5MarkIII', version: '0231', ...OLY }, E142: { model: 'E-P7', version: '0231', ...OLY },
   E140: { model: 'E-M10MarkIV', version: '0231', ...OLY }, E125: { model: 'E-M1MarkII', version: '0230', ...OLY },
   E130: { model: 'E-M10 Mark III', version: '0231', ...OLY }, E133: { model: 'E-PL9', version: '0231', ...OLY }, E129: { model: 'TG-5', version: '0231', ...OLY },
+  E145: { model: 'TG-7', version: '0231', ...OM }, E132: { model: 'TG-5K', version: '0231', ...OLY },
   E122: { model: 'PEN-F', version: '0230', ...OLY }, E118: { model: 'E-M5MarkII', version: '0230', ...OLY, make: 'OLYMPUS IMAGING CORP.' },
   E120: { model: 'E-M10MarkII', version: '0230', ...OLY } };
-// The still path below S2 where REC_IMAGE runs natively (docs/hle-gaps.md 4.3.12): what of it runs in one shot, per
+// The still path below S2 where REC_IMAGE runs natively (hle-gaps/4.3a.md 4.3.12): what of it runs in one shot, per
 // body, [what, address, runs]; each address's first instructions read on its body (D; E146's and E147's placed by the
 // cross-build map). rec_ImgPro_CreateParam and its four calls, which fill the request's format word (+8), flags (+12)
 // and kind byte and apply the request's extensions; the extensions' test, from CreateParam and from the release; the
@@ -128,8 +151,9 @@ const EXIF_BODY = { E143: { model: 'OM-1', version: '0231', ...OM }, E146: { mod
 // after E147's extension test passed for the picture mode 11 or 12 and its apply allocated the request's two buffers
 // (with S-RECREQ's Command 16). Never run: the extension's apply on E143 and E146 (byte +8 is 0), the other
 // constructors, the second step's call for the kind byte, the library's run and its generic kind handler (S-JPEGENC),
-// TAKE's shot-record fill and takepic (TAKE does not run). TAKE's exposure-record fill (StlRdy1's) runs once, in
-// S-EXIFPRM (src/fw/facts.mjs takeExposure, docs/hle-gaps.md 4.3.13). TAKE's shot allocation and its free run once each,
+// TAKE's exposure-record fill (StlRdy1's), its shot-record fill (StlRdy2's), takepic (its AF maker-note fill stood in
+// by S-AFMKNT), the lens fill and the third fill run once each, in H-TAKEFILLS (src/fw/facts.mjs takeExposure and
+// takeFills, docs/hle-gaps/4.3a.md 4.3.13; takepic since 2026-11-17, before it never). TAKE's shot allocation and its free run once each,
 // under api_rec's calls that H-SHOTALLOC makes as the application's CapBuf_TakeBuff does (src/fw/facts.mjs takeShot;
 // each body's pair read on its body, D). The per-shot EXIF fill inside the EXIF set is the
 // observers' control: it runs once. select: the stage-table fill, whose a0 is the create's handle with the request's
@@ -146,7 +170,7 @@ export const STILL_PATH = {
     ['the constructor for the kind byte', 0x5049CB5C, 0], ['the constructor for the option byte', 0x504953B9, 0],
     ['the constructor for byte +8 1 or bit 19', 0x504953A9, 0], ["the second step's stub for byte +8 1 or bit 19", 0x504953C2, 0],
     ["the second step's call for the kind byte", 0x5049CD1A, 0], ["the library's run", 0x50492758, 0], ['the generic kind handler', 0x5046D994, 0],
-    ["TAKE's shot-record fill", 0x503BBA51, 0], ['takepic', 0x503BCD51, 0], ['the per-shot EXIF fill (control)', 0x5042C2D5, 1], ["TAKE's exposure-record fill (S-EXIFPRM)", 0x503BF619, 1],
+    ["TAKE's shot-record fill (H-TAKEFILLS)", 0x503BBA51, 1], ['takepic (H-TAKEFILLS)', 0x503BCD51, 1], ["TAKE's lens fill (H-TAKEFILLS)", 0x503BD137, 1], ["TAKE's third fill (H-TAKEFILLS)", 0x503BD1FA, 1], ['the per-shot EXIF fill (control)', 0x5042C2D5, 1], ["TAKE's exposure-record fill (S-EXIFPRM)", 0x503BF619, 1],
     ["TAKE's shot allocation (H-SHOTALLOC)", 0x503AF59E, 1], ["TAKE's shot free (H-SHOTALLOC)", 0x503AF80B, 1]] },
   E146: { select: 0x50485F48, size: 56, kind: 45, option: 50, request: { format: 0x20000, flags: 0 }, at: [
     ['CreateParam', 0x5051F5AF, 1], ['its call of the format word', 0x5051F5E0, 1], ['its call of the flags', 0x5051F5EA, 1],
@@ -156,7 +180,7 @@ export const STILL_PATH = {
     ['the constructor for the kind byte', 0x5048F852, 0], ['the constructor for the option byte', 0x50487EA9, 0],
     ['the constructor for byte +8 1 or bit 19', 0x50487E99, 0], ["the second step's stub for byte +8 1 or bit 19", 0x50487EB2, 0],
     ["the second step's call for the kind byte", 0x5048FA10, 0], ["the library's run", 0x50485182, 0], ['the generic kind handler', 0x5045F338, 0],
-    ["TAKE's shot-record fill", 0x503BC37E, 0], ['takepic', 0x503BD6AB, 0], ['the per-shot EXIF fill (control)', 0x50428252, 1], ["TAKE's exposure-record fill (S-EXIFPRM)", 0x503BFE9C, 1],
+    ["TAKE's shot-record fill (H-TAKEFILLS)", 0x503BC37E, 1], ['takepic (H-TAKEFILLS)', 0x503BD6AB, 1], ["TAKE's lens fill (H-TAKEFILLS)", 0x503BDA91, 1], ["TAKE's third fill (H-TAKEFILLS)", 0x503BDB54, 1], ['the per-shot EXIF fill (control)', 0x50428252, 1], ["TAKE's exposure-record fill (S-EXIFPRM)", 0x503BFE9C, 1],
     ["TAKE's shot allocation (H-SHOTALLOC)", 0x503AF63E, 1], ["TAKE's shot free (H-SHOTALLOC)", 0x503AF8B1, 1]] },
   E147: { select: 0x504947A6, size: 60, kind: 45, option: 50, request: { format: 0xB0000, flags: 0x80000 }, at: [
     ['CreateParam', 0x5052E69F, 1], ['its call of the format word', 0x5052E6D0, 1], ['its call of the flags', 0x5052E6DA, 1],
@@ -166,7 +190,7 @@ export const STILL_PATH = {
     ['the constructor for the kind byte', 0x5049E129, 0], ['the constructor for the option byte', 0x50496707, 0],
     ['the constructor for byte +8 1 or bit 19', 0x504966F7, 1], ["the second step's stub for byte +8 1 or bit 19", 0x50496710, 1],
     ["the second step's call for the kind byte", 0x5049E2E7, 0], ["the library's run", 0x504939E0, 0], ['the generic kind handler', 0x5046DBA4, 0],
-    ["TAKE's shot-record fill", 0x503C660C, 0], ['takepic', 0x503C793B, 0], ['the per-shot EXIF fill (control)', 0x50436558, 1], ["TAKE's exposure-record fill (S-EXIFPRM)", 0x503C9DB8, 1],
+    ["TAKE's shot-record fill (H-TAKEFILLS)", 0x503C660C, 1], ['takepic (H-TAKEFILLS)', 0x503C793B, 1], ["TAKE's lens fill (H-TAKEFILLS)", 0x503C7D21, 1], ["TAKE's third fill (H-TAKEFILLS)", 0x503C7DE4, 1], ['the per-shot EXIF fill (control)', 0x50436558, 1], ["TAKE's exposure-record fill (S-EXIFPRM)", 0x503C9DB8, 1],
     ["TAKE's shot allocation (H-SHOTALLOC)", 0x503B98CF, 1], ["TAKE's shot free (H-SHOTALLOC)", 0x503B9B42, 1]],
     dial: [[0, 'MONO', 0xC0000, 0x880000, 'the constructor for byte +8 1 or bit 19'], [1, 'COLOR', 0xB0000, 0x80000, 'the constructor for byte +8 1 or bit 19'],
       [2, 'position 2', 0x20000, 0, 'the still constructor'], [3, 'ART', 0x640101, 0, 'the constructor for byte +8 1 or bit 19'],
@@ -299,6 +323,30 @@ export function storageUnits() {
     const cf = m.card_fs;
     ok(cf && typeof cf.native === 'boolean' && (cf.native || (typeof cf.why === 'string' && cf.why.length > 0)), `${code}: card_fs ${JSON.stringify(cf)}, want native true, or false with its reason`);
   }
+  // the lab's records of the pictures (S-CARD): each card's own, the second's of the same number left alone by the
+  // first's erase, format and replaced file, and the reverse; a picture's view goes with its last record
+  const app = (drives) => {
+    const c = Object.create(CamApp.prototype), images = drives.map(([drive, number, release]) => ({ drive, folder: 100, number, release, file: { path: `${'CD'[drive]}:\\DCIM\\100OMSYS\\P101000${number}.JPG` } }));
+    return Object.assign(c, { log: [], images, play_list: [{ folder: 100, number: 1 }], play_cur: 0, views: new Map(images.map((im) => [im.release, {}])) });
+  };
+  const left = (c) => `${c.images.map((im) => `${im.drive}-${im.number}`).join(' ')} / ${[...c.views.keys()].join(' ')} / ${c.play_list.length}`, two = [[1, 1, 1], [0, 1, 2], [0, 2, 3]];
+  const results = [(c) => c.card_formatted(1), (c) => c.card_formatted(0), (c) => c.card_replaced('DCIM/100OMSYS/P1010001.jpg'), (c) => c.card_replaced('DCIM/100OMSYS/P1010009.JPG'),
+    (c) => { c.card_list = (drive) => (drive === 1 ? [] : [{ folder: 100, number: 2 }]); c.card_erased(1); }, (c) => { c.card_list = () => [{ folder: 100, number: 2 }]; c.card_erased(); }].map((f) => { const c = app(two); f(c); return left(c); });
+  ok(JSON.stringify(results) === JSON.stringify(['0-1 0-2 / 2 3 / 1', '1-1 / 1 / 0', '1-1 0-2 / 1 3 / 1', '1-1 0-1 0-2 / 1 2 3 / 1', '0-1 0-2 / 2 3 / 1', '1-1 0-2 / 1 3 / 0'])
+    && app(two).record_of({ folder: 100, number: 1 }).release === 2, `the records left on the two cards after a format, a replaced file and an erase all: ${JSON.stringify(results)}`);
+  const burst = app([[0, 1, 7], [0, 2, 7]]);
+  burst.drop_records((im) => im.number === 1);
+  ok(left(burst) === '0-2 / 7 / 1', `two pictures of one release, one erased: ${left(burst)}`);
+  // the play module's own erase (camapp 3), seen at the next picture: 1 is off the card and held a developed picture, 2
+  // is on it, 3 held none, 4 has the next picture's release; without the native module, or with the card out, nothing goes
+  const erased = (on_card, play_native = {}) => {
+    const c = app([[0, 1, 1], [0, 2, 2], [0, 3, 3], [0, 4, 4]]);
+    for (const r of [1, 2, 4]) c.views.set(r, { picture: [] });
+    Object.assign(c, { play_native, pictures: { on_card } }).drop_erased(4);
+    return left(c);
+  };
+  const seen = [erased((im) => im.number === 2), erased(() => null), erased(() => false, null)];
+  ok(JSON.stringify(seen) === JSON.stringify(['0-2 0-3 0-4 / 2 3 4 / 1', '0-1 0-2 0-3 0-4 / 1 2 3 4 / 1', '0-1 0-2 0-3 0-4 / 1 2 3 4 / 1']), `the records after an erase of the play module's own: ${JSON.stringify(seen)}`);
   // registers as the firmware reads them: CSD_STRUCTURE at word 3 bits 22..23, C_SIZE (word 1 >> 8) & 0x3fffff,
   // capacity (C_SIZE + 1) << 10 sectors (sdmem_format 0x508b338e)
   const card = new SdCard();
@@ -393,6 +441,31 @@ export function storageUnits() {
   ok(v.freeClusters() === v.clusters - 4 && v.fsInfo()?.next === 6, `free clusters by the FAT ${v.freeClusters()} of ${v.clusters}; FSInfo`);
   f.setFat(5, 4);
   ok(throwsLike(() => v.chain(4), /loops/), 'a looping chain is refused');
+  // a chain that leaves the volume: the long-named file's first link, then the root's own
+  const broken = (c, to) => { const g = buildFat32(); g.setFat(c, to); return new FatVolume(g.read, g.start); };
+  for (const to of [0, 1, v.clusters + 2, 0x0ffffff7]) {
+    const w = broken(4, to), re = new RegExp(`from cluster 4 reaches ${to}, outside 2\\.\\.${v.clusters + 1}`);
+    ok(throwsLike(() => w.chain(4), re) && throwsLike(() => w.data(w.find('Long Name.jpg')), re), `a link to ${to}: refused by chain() and data()`);
+    const r = broken(2, to), problems = r.check();
+    ok(throwsLike(() => r.list(), /from cluster 2 reaches/) && /^the root directory: its chain reaches/.test(problems[0]) && !problems.some((p) => /taken by nothing/.test(p)), `the root's link to ${to}: list() refuses, check() reports it, and no lost clusters: ${problems}`);
+  }
+  const last = buildFat32();
+  last.setFat(4, v.clusters + 1); last.setFat(v.clusters + 1, 0x0fffffff);
+  ok(new FatVolume(last.read, last.start).chain(4).join() === `4,${v.clusters + 1}`, 'control: a link to the last cluster is followed');
+  ok(v.chain(0).length === 0 && v.data({ name: 'EMPTY', size: 0, cluster: 1 }).length === 0, 'an empty file has no chain to read');
+  // '.' and '..' in a path (a '..' that names the root holds cluster 0)
+  for (const [what, vol2] of [['FAT32', new FatVolume(f.read, f.start)], ['exFAT', openVolume(buildExfat().read)]]) {
+    for (const p of ['DCIM/..', 'DCIM/../DCIM', './DCIM', 'DCIM\\.']) ok(throwsLike(() => vol2.find(p), /'\.' and '\.\.' are not taken in a path here/), `${what}: find('${p}') is refused`);
+  }
+  // a volume at sector 0, no partition table: boot code where an MBR's first entry would be is no partition
+  {
+    const g = buildFat32(), at0 = g.disk.slice(g.start * 512), read0 = (lba, n) => at0.slice(lba * 512, (lba + n) * 512);
+    at0.fill(0x4d, 446, 462);
+    const whole = openVolume(read0), w = openCardFs({ read: read0, write: () => {} });
+    ok(mbrPartition(read0(0, 1)) === null && whole.start === 0 && whole.find('Long Name.jpg')?.size === 700 && w.start === 0, 'a boot sector at 0 with its BPB: no partition, read and written from sector 0');
+    at0[0] = 0x33;                               // no jump: an MBR's own code, whose bytes 11..12 may read 512
+    ok(mbrPartition(read0(0, 1))?.start === 0x4d4d4d4d, 'control: without the jump byte it is a partition table');
+  }
   const ex = new Uint8Array(512); ex.set([...'EXFAT   '].map((ch) => ch.charCodeAt(0)), 3);
   ok(throwsLike(() => new FatVolume(() => ex, 0), /exFAT/), 'an exFAT volume is refused');
   ok(openVolume(f.read) instanceof FatVolume && openVolume(f.read).start === f.start, 'refs/volume.mjs reads the FAT32 card with refs/fat.mjs');
@@ -555,6 +628,33 @@ function menuWalkUnits(ok) {
   ok(throwsLike(() => new MenuWalk({ press: none.press, frame: none.frame, draws: () => none.draws }).to([{ row: ['Sensor Cleaning'] }]), /none of the goals on any of the 2 tabs/) && none.keys.join() === 'down,down', `a goal on no tab: refused after the tabs came round: ${none.keys}`);
   lone.at = 'card'; lone.press('down'); lone.press('down');
   ok(throwsLike(() => walk(lone), /no bar colour learned/) && lone.keys.length === 2, 'a walk that starts in a list of two bars: refused, no key pressed');
+  // a canvas the VSC scales onto a wider frame (the TG-5s: their 640-wide canvas on a 960-wide TFT area, the
+  // horizontal step 2728, X): the canvas's size behind the frame, a canvas box's frame pixels (those whose sampled
+  // column is in the box: 60..359 for 40..239), one to one at 4096
+  const c1 = canvasOf([W, H], [4096, 4096]), c2 = canvasOf([960, 480], [2728, 4096]);
+  ok(c1.size.join() === `${W},${H}` && c1.box([X, 40, X + 199, 59]).join() === [X, 40, X + 199, 59].join() && c2.size.join() === '640,480' && c2.box([40, 40, 239, 59]).join() === '60,40,359,59',
+    `canvasOf: one to one at 4096; 640 x 480 behind 960 x 480 at 2728, the box 40..239 on 60..359: ${c2.size}, ${c2.box([40, 40, 239, 59])}`);
+  // the Menu_Viewer look on a frame 1.5 times as wide (320 to 480, the step 4 ceil(319 x 1024 / 480) = 2724, as the
+  // firmware's form): walked with the steps; without them the canvas's full clear does not cover the frame
+  const wide = (m, sh) => ({ ...m, frame: () => { const [, , words] = m.frame(), out = new Uint32Array(480 * H); for (let y = 0; y < H; y++) for (let i = 0; i < 480; i++) out[y * 480 + i] = words[y * W + Math.floor((i * sh + 2048) / 4096)]; return [480, H, out]; } });
+  const ws = viewer(), wsm = wide(ws, 2724), wn = viewer(), wnm = wide(wn, 2724);
+  const ww = new MenuWalk({ press: ws.press, frame: wsm.frame, draws: () => ws.draws, steps: () => [2724, 4096] });
+  ww.to(GOALS);
+  ok(ws.done && ws.keys.join() === 'down,right,down,ok,down,ok,up,ok' && throwsLike(() => new MenuWalk({ press: wn.press, frame: wnm.frame, draws: () => wn.draws }).to(GOALS), /no full clear/)
+    && throwsLike(() => new MenuWalk({ press: wn.press, frame: wnm.frame, draws: () => wn.draws, steps: () => null }).to(GOALS), /scaler is not read/),
+  `a scaled canvas: walked with the OSD steps (${ws.keys}); without them refused (no full clear covers the frame), with an unread scaler refused`);
+  // a tab of one row (the TG-5s' Custom Menu, X): read at the first row's place a longer tab showed; a walk that starts
+  // there has no such place and is refused
+  const oneTab = (start) => menu('frame', {
+    shoot: { title: 'Shooting Menu 1', rows: ['Reset', 'Picture Mode', 'Image Aspect'], cursor: null, top: 40, page: 0, next: 'custom' },
+    custom: { title: 'Custom Menu', rows: ['MF Assist'], cursor: null, top: 40, page: 0, next: 'setup' },
+    setup: { title: 'Setup Menu', rows: ['Clock', 'Card Setup', 'Language', 'Firmware'], cursor: null, top: 40, page: 0, next: 'shoot', ok: { 'Card Setup': 'card' } },
+    card: { title: 'Card Setup', rows: ['All Erase', 'Format'], cursor: 0, top: 100, page: 0x0a0a0a, ok: { Format: 'yes' } },
+    yes: { title: 'Format', rows: ['Yes', 'No'], cursor: 1, top: 120, page: 0x0a0a0a, ok: { Yes: 'done' } },
+  }, start);
+  const ot = oneTab('shoot'), os = oneTab('custom');
+  ok(walk(ot) && ot.done && ot.keys.join() === 'down,down,right,down,ok,down,ok,up,ok' && throwsLike(() => walk(os), /screen with no list/) && os.keys.length === 0,
+    `a tab of one row: passed at the place of a longer tab's first row (${ot.keys}); a walk starting there refused`);
 }
 
 // (firmware) the play session's card on the model of OM_EMU_MODEL (E143 by default), a body whose file system runs
@@ -573,7 +673,7 @@ export async function storageSession() {
   const { SHOTS, MOVIE } = cardQueries(A);
   // the first picture's file: the DCF module's initial names (src/fw/facts.mjs fileSystem names)
   // the bodies whose DCF remain movie time answers 0 on the card (the E144 family but the E142 lineage, and E134: the
-  // blank store's 4K 60p mode has no rate in their tables, docs/hle-gaps.md 4.8.5; E134 X, its mode 1 at 60 and the
+  // blank store's 4K 60p mode has no rate in their tables, docs/hle-gaps/4.8.md 4.8.5; E134 X, its mode 1 at 60 and the
   // rate check's logs 0x3a040001 and 0x39000105): strictly, so an answer flags the table; S-SCENE's live view on the
   // E143 family only (its banks are E143's: on the E144 family 0x50534dd1's address is not the table's, X)
   const MOVIE_ZERO = ['E144', 'E139', 'E137', 'E125', 'E134'].includes(MODEL), LIVE_VIEW = BOARD.family === 'E143';
@@ -613,7 +713,7 @@ export async function storageSession() {
     ok(fsi !== null && fsi.free === free, `FSInfo's free count ${fsi?.free} is the FAT's ${free}`);
     ok(vol.total <= blank.sectors - vol.start, 'the partition fits the card');
     first = native(s);
-    ok(first.shots > 0 && (MOVIE_ZERO ? first.movie_ms === 0 : first.movie_ms > 0), `the firmware's remaining shots and movie time from the card${MOVIE_ZERO ? ' (the movie time 0, hle-gaps.md 4.8.4)' : ''}: ${JSON.stringify(first)}`);
+    ok(first.shots > 0 && (MOVIE_ZERO ? first.movie_ms === 0 : first.movie_ms > 0), `the firmware's remaining shots and movie time from the card${MOVIE_ZERO ? ' (the movie time 0, hle-gaps/4.8.md 4.8.4)' : ''}: ${JSON.stringify(first)}`);
   } catch (e) { bad.push(`8 GiB session: ${e.message.slice(0, 400)}`); }
   s.close();
   ok(saved !== null, 'the host kept the card the firmware wrote');
@@ -656,26 +756,50 @@ export async function storageSession() {
     const { jpegOfFrame } = await import('../src/lab/jpeg.mjs');
     const { decodeJpeg } = await import('../refs/jpeg.mjs');
     const { readExif, jpegSegments } = await import('../refs/exif.mjs');
-    const { runtime } = await import('../src/lab/hle.mjs');
-    const { encoderStream } = await import('../src/lab/rec.mjs');
+    const { runtime, disasm } = await import('../src/lab/hle.mjs');
+    const { encoderStream, REC_STAND_INS } = await import('../src/lab/rec.mjs');
     const { pack } = await import('../src/util/bytes.mjs');
     const card = new SdCard();
     const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, debug_api: true },
       { rom: loadImage(), resBlock, nand: loadNand(), createHash, wallClock: () => performance.now() / 1000, card: { open: () => card, save() {} } });
     try {
       pl.open_session();
-      const rec = pl.session.storage.rec, DATE = [2026, 11, 8, 12, 34, 56], HEADER = rec?.header, body = EXIF_BODY[MODEL], setRuns = [];
-      const still = rec?.image && STILL_PATH[MODEL] ? { ...STILL_PATH[MODEL], runs: new Map(), requests: [] } : null;
-      // the DCF name: the file letter, the month in hex and the day of the capture's stamp (docs/hle-gaps.md 4.8.9)
+      // E132 stays in its start's date and time setting, where S-EXPOSE does not plan, until its fields are answered
+      if (MODEL === 'E132') familyStart(pl.session, MODEL);
+      const rec = pl.session.storage.rec, DATE = [2026, 11, 8, 12, 34, 56], HEADER = rec?.header, body = EXIF_BODY[MODEL], setRuns = [], stamps = Object.assign([], { harness: [] });
+      let fold = null;
+      let clockSet = null;
+      const still = rec?.image?.encode && STILL_PATH[MODEL] ? { ...STILL_PATH[MODEL], runs: new Map(), requests: [] } : null;
+      // the DCF name: the file letter, the month in hex and the day of the capture's stamp (docs/hle-gaps/4.8.md 4.8.9)
       const file1 = rec ? `${DIR}/P${DATE[1].toString(16).toUpperCase()}${String(DATE[2]).padStart(2, '0')}0001.${names.ext}` : FILE1;
       if (rec) {
-        ok(pl.stand_ins_in_use().includes('H-RECFILE') && !pl.stand_ins_in_use().includes('S-RECFILE'), `${MODEL}: REC_FILE natively, S-RECFILE not in use`);
+        const early = pl.stand_ins_in_use().filter((n) => REC_STAND_INS.includes(n) && !['H-EXIFINIT', 'H-STBPROP'].includes(n));
+        ok(!pl.stand_ins_in_use().includes('S-RECFILE') && !early.length, `${MODEL}: REC_FILE natively, S-RECFILE not in use; no stand-in of the recorder's listed before a picture (docs/hle-gaps/4.3.md 4.3.67): ${early.join(' ')}`);
         const lab = pl.session.lab, at = lab.alloc(new Uint8Array(10), 4);
         lab.sim.write(at, pack('<HBBBBBBH', ...DATE, 0, 0));
         lab.call(rec.R.clock_set, { a0: at }, null, null, 2000000);
         pl.session.settle('the clock setting');
+        // the shot's clock read (rec.mjs clock_read): its lab time and what the clock gave into a0 (year u16, month,
+        // day, hour, minute, second). S-EXIFPRM's call of it (lab.call: the bodies whose EXIF block the lab fills), else
+        // the firmware's own reads (TAKE's still states natively, E143's default: seen at their returns, mdr at entry)
+        clockSet = lab.lab_time();
+        const date = (a) => { const b = lab.sim.read(a, 7); return [b[0] | b[1] << 8, ...b.subarray(2, 7)]; };
+        const call = lab.call.bind(lab), into = [], rets = new Set();
+        lab.call = (fn, regs, ...more) => {
+          const r = call(fn, regs, ...more);
+          if (fn === rec.clock_read) stamps.harness.push({ t: lab.lab_time(), date: date(regs.a0 >>> 0) });
+          return r;
+        };
+        lab.observe(rec.clock_read, (l, r) => {
+          into.push(r.a0 >>> 0);
+          const ret = disasm(r.mdr >>> 0);
+          if (rets.has(ret)) return;
+          rets.add(ret);
+          l.observe(ret, (l2) => { if (into.length) stamps.push({ t: l2.lab_time(), date: date(into.pop()) }); }, 'test: the clock read\'s return');
+        }, 'test: the clock read');
         // the EXIF set's runs, seen at its entry (where the rule reads it: S-EXIFPRM runs it natively)
         if (rec.exif_set()) lab.observe(rec.R.exif.set, (l, r) => setRuns.push(r.a0 >>> 0), 'obs-exif-set');
+        else fold = recordOf(lab, rec.R.exif.size);        // (the shot's record as the serializer is given it: test_exifold.mjs)
         // the still path's landmarks (STILL_PATH), counted through the shot; the request's copy at the stage-table fill
         if (still) {
           for (const [what, at] of still.at) { still.runs.set(what, 0); lab.observe(at, () => still.runs.set(what, still.runs.get(what) + 1), 'obs-still'); }
@@ -684,11 +808,18 @@ export async function storageSession() {
       }
       const SHOT = [{ type: 'token', token: 'WAIT:100' }, { type: 'key', id: 's1', action: 'down' }, { type: 'key', id: 's2', action: 'down' }, { type: 'token', token: 'WAIT:700' },
         { type: 'key', id: 's2', action: 'up' }, { type: 'key', id: 's1', action: 'up' }];
-      for (const inp of [...(LIVE_VIEW ? [{ type: 'scene', change: { liveview: true } }] : []), ...SHOT]) pl.run_input(inp);
+      // on S-TAKEPIC's route (control camapp 3, E143's default) the shot is the application's, which frees it through
+      // api_rec's free at the next S1 (docs/hle-gaps/4.1.md 4.1.19): an S1 after the shot, so H-SHOTALLOC's checks below
+      // find the entry freed and TAKE's free run once, as where H-SHOTALLOC frees the shot itself
+      const route = !!pl.session.camapp.takepic_on, NEXT_S1 = [{ type: 'token', token: 'WAIT:300' }, { type: 'key', id: 's1', action: 'down' }, { type: 'token', token: 'WAIT:300' }, { type: 'key', id: 's1', action: 'up' }];
+      for (const inp of [...(LIVE_VIEW ? [{ type: 'scene', change: { liveview: true } }] : []), ...SHOT, ...(route ? NEXT_S1 : [])]) pl.run_input(inp);
       const s2 = pl.session, img = s2.camapp.images[0];
       if (rec) ok(rec.started && rec.waiting(), `REC_FILE (task ${rec.R.task.id}) started at the picture and waiting on its input again`);
       ok(img?.file?.path === `${names.drive}:\\${file1.replaceAll('/', '\\')}`, `S2 wrote the picture's file: ${JSON.stringify(img?.file)}`);
-      const jfif = img ? jpegOfFrame(s2.picture_frame(s2.camapp.views.get(img.release) ?? null)) : null;
+      // with the play module natively (control camapp 3, E143's default) the stream carries the firmware's DHT
+      // (A-JPEGDHT-1, src/lab/camapp.mjs record_picture), as S-CARD's file does
+      const dht = s2.camapp.play_native ? { dht: s2.camapp.play_native.dht } : {};
+      const jfif = img ? jpegOfFrame(s2.picture_frame(s2.camapp.views.get(img.release) ?? null), dht) : null;
       // natively the file is the firmware's header and the encoder's stream after it (src/lab/rec.mjs S-JPEGENC)
       const stream = jfif && rec ? encoderStream(jfif) : null, want = jfif && (rec ? { length: HEADER + stream.length } : jfif);
       const vol = new FatVolume((lba, n) => card.read(lba, n), mbrPartition(card.read(0, 1)).start);
@@ -701,22 +832,44 @@ export async function storageSession() {
         const segs = data ? jpegSegments(data) : [], x = data ? readExif(data) : null, t = (m, k) => m?.get(k)?.trim?.();
         const tables = body?.xmp ? 3 : 2;
         ok(segs[1]?.marker === 0xE1 && (!body?.xmp || segs[2]?.marker === 0xE1) && segs[tables]?.at === HEADER + 2, `SOI, APP1 Exif, ${body?.xmp ? 'APP1 XMP, ' : ''}then the stream's tables: ${segs.slice(0, 4).map((g) => `${g.marker.toString(16)}@${g.at}`).join(' ')}`);
-        const dt = `${DATE[0]}:${DATE.slice(1, 3).map((v) => String(v).padStart(2, '0')).join(':')} ${DATE.slice(3).map((v) => String(v).padStart(2, '0')).join(':')}`;
+        // the dates the clock gave at the shot's read: the set's, its second counted on from the set (the clock's own
+        // seconds start there, X: 12:34:57 1.00 s after it). The read comes about 1 s after the set, so which second
+        // it gives follows where the shot falls (X: 0.95 s after the set until H-AUDSTART ran before the lens's
+        // start, 1.03 s since, the WAIT:100 before S1 then ending 183.5 ms after it began, not 116.7;
+        // docs/hle-gaps/4.1.md 4.1.42), and the check compares the file's dates with the read's
+        const fmt = (d) => `${d[0]}:${d.slice(1, 3).map((v) => String(v).padStart(2, '0')).join(':')} ${d.slice(3).map((v) => String(v).padStart(2, '0')).join(':')}`;
+        const reads = stamps.harness.length ? stamps.harness : stamps, stamp = reads.length === 1 ? reads[0] : null;
+        const elapsed = stamp ? Math.floor((stamp.t - clockSet) / 1e9) : null, dt = stamp ? fmt(stamp.date) : null;
+        ok(stamp && fmt(stamp.date.slice(0, 5)) === fmt(DATE.slice(0, 5)) && stamp.date[5] === DATE[5] + elapsed,
+          `the shot's clock read: ${stamps.harness.length} by S-EXIFPRM, ${stamps.length} by the firmware, ${dt} ${stamp ? ((stamp.t - clockSet) / 1e6).toFixed(1) : '?'} ms after the clock's set to ${fmt(DATE)}`);
         ok(body && t(x?.ifd0, 0x10F) === body.make && t(x?.ifd0, 0x110) === body.model, `the firmware's Make and Model (refs/exif.mjs): '${t(x?.ifd0, 0x10F)}' '${t(x?.ifd0, 0x110)}', ${MODEL}'s '${body?.make}' '${body?.model}'`);
-        ok(x?.ifd0.get(0x132) === dt && x?.exif?.get(0x9003) === dt && x?.exif?.get(0x9004) === dt, `the firmware's dates are the clock's ${dt}: ${x?.ifd0.get(0x132)}, ${x?.exif?.get(0x9003)}, ${x?.exif?.get(0x9004)}`);
+        ok(dt && x?.ifd0.get(0x132) === dt && x?.exif?.get(0x9003) === dt && x?.exif?.get(0x9004) === dt, `the firmware's dates are the clock's ${dt}: ${x?.ifd0.get(0x132)}, ${x?.exif?.get(0x9003)}, ${x?.exif?.get(0x9004)}`);
         const version = x?.exif ? String.fromCharCode(...x.exif.get(0x9000)) : null;
-        ok(version === body?.version && x.makernote?.header === body.notes && x.ifd1?.has(0x201) && x.ifd1.get(0x202) === 0,
-          `ExifVersion ${version} (${MODEL}'s ${body?.version}), the maker notes '${x?.makernote?.header}' (${MODEL}'s '${body?.notes}', ${x?.makernote?.length} bytes), IFD1's thumbnail slot of length 0: ${x?.ifd1?.get(0x202)}`);
+        // IFD1's thumbnail length: where REC_IMAGE runs natively Jpeg_Result's own write of the thumbnail record's
+        // length, S-JPEGENC's thumbnail's (docs/hle-gaps/4.3.md 4.3.58; test_exifsrc.mjs pins the tags against the
+        // records), else the one S-JPEGENC writes in its place (docs/model-survey.md finding 178; test_exif_old.mjs)
+        const whole = !!rec.image && !rec.image.encode;       // (the bodies before the OM-1: src/lab/rec.mjs image_queue)
+        const thumbLen = (rec.result ?? rec.images[0]?.results?.[0])?.thumb?.len ?? null;
+        ok(version === body?.version && x.makernote?.header === body.notes && x.ifd1?.has(0x201) && thumbLen > 0 && x.ifd1.get(0x202) === thumbLen,
+          `ExifVersion ${version} (${MODEL}'s ${body?.version}), the maker notes '${x?.makernote?.header}' (${MODEL}'s '${body?.notes}', ${x?.makernote?.length} bytes), IFD1's thumbnail slot of length ${thumbLen} (S-JPEGENC's thumbnail): ${x?.ifd1?.get(0x202)}`);
         // REC_IMAGE's own task made the picture where REC is recFile's version, E143, E146 and E147 (src/lab/rec.mjs
-        // H-RECIMAGE, S-RECREQ; docs/hle-gaps.md 4.3.3, 4.3.5); the E144 family's REC_IMAGE part is S-RECIMAGE's
-        if (rec.image) {
+        // H-RECIMAGE, S-RECREQ; docs/hle-gaps/4.3a.md 4.3.3, 4.3.5), and on the 16 bodies before them
+        // (test_recimage_old.mjs has their brackets)
+        if (whole) {
+          const used = pl.stand_ins_in_use(), run = rec.images[0], y = run?.reply;
+          ok(['H-RECFILE', 'H-RECIMAGE', 'S-RECREQ', 'S-JPEGENC'].every((n) => used.includes(n)) && !used.includes('S-RECIMAGE'), `REC_IMAGE natively, S-RECIMAGE not in use: ${used.filter((n) => /REC|JPEG/.test(n)).join(' ')}`);
+          ok(rec.images.length === 1 && run.task === rec.image.task.id && run.encoded === 1 && rec.waiting(rec.image.task.id) && y?.status === 0 && y.free === 1 && y.header === HEADER && y.size === HEADER + stream.length && y.aspect === run.take[12417] && run.alive === 0,
+            `the encode ran once in REC_IMAGE's task (${rec.image.task.id}), which waits again; REC_FILE's reply ${JSON.stringify(y)}, pAlive ${run?.alive}`);
+        } else if (rec.image) {
           const used = pl.stand_ins_in_use(), run = rec.images[0], y = run?.reply, fill = run?.fills;
           const hx8 = (v) => (v == null ? String(v) : `0x${(v >>> 0).toString(16).padStart(8, '0')}`);
-          ok(['H-RECSHARED', 'H-RECIMGPRO', 'H-RECIMAGE', 'S-RECREQ', 'S-IMGPRO'].every((n) => used.includes(n)) && !used.includes('S-RECIMAGE'), `REC_IMAGE natively, S-RECIMAGE not in use: ${used.filter((n) => /REC|IMGPRO|JPEG/.test(n)).join(' ')}`);
+          // the imgpro unit's init H-RECIMGPRO's at the picture, or H-IMGPROINIT's at the start where control camapp 3
+          // ran it (rec.mjs imgpro_by_rec; docs/hle-gaps/4.3.md 4.3.30)
+          ok(['H-RECFILE', 'H-RECSHARED', rec.imgpro_by_rec() ? 'H-RECIMGPRO' : 'H-IMGPROINIT', 'H-RECIMAGE', 'S-RECREQ', 'S-IMGPRO'].every((n) => used.includes(n)) && !used.includes('S-RECIMAGE'), `REC_IMAGE natively, S-RECIMAGE not in use: ${used.filter((n) => /REC|IMGPRO|JPEG/.test(n)).join(' ')}`);
           ok(rec.images.length === 1 && run.task === rec.image.task.id && run.encoded === 1 && rec.waiting(rec.image.task.id), `the encode ran once in REC_IMAGE's task (${rec.image.task.id}), which waits on its queue again: ${JSON.stringify(run && { task: run.task, encoded: run.encoded })}`);
           // S-JPEGENC from ImageParam's parameter set on, at the points the rule reads (fact rec_image encode; E146
           // and E147 since 2026-11-11): CreateParam, the create (its handle in the packet, on E146 and E147 in the
-          // image record), ImageParam's body and the release natively (docs/hle-gaps.md 4.3.4, 4.3.9); the handle read
+          // image record), ImageParam's body and the release natively (docs/hle-gaps/4.3a.md 4.3.4, 4.3.9); the handle read
           // at the rule's id the one ImageParam hands the set
           const steps = run?.steps;
           ok(steps && steps.set === 1 && steps.run === 1 && steps.result === 1 && steps.id !== 0 && steps.id === steps.handle && steps.released === 1, `S-JPEGENC's steps: the parameter set skipped once, the run and Jpeg_Result stood in once, the create's id (the set's handle) and the release native: ${JSON.stringify(steps)}`);
@@ -725,17 +878,17 @@ export async function storageSession() {
           // logged TAKE's 0x25000402 and MM's handle-to-address 0x08010004 for handle 0: four pairs a shot, on E146
           // and E147 the first lookup's log twice; that is what this check gives with H-SHOTALLOC taken out, X)
           ok(JSON.stringify(run?.errlog) === '[]', `no error log up to the parameter set's call (ImageParam's sources find the shot's buffers): ${JSON.stringify(run?.errlog)}`);
-          // H-SHOTALLOC (src/fw/facts.mjs takeShot; docs/hle-gaps.md 4.3.13): the shot api_rec's allocation gave, its
+          // H-SHOTALLOC (src/fw/facts.mjs takeShot; docs/hle-gaps/4.3a.md 4.3.13): the shot api_rec's allocation gave, its
           // entry as TAKE's allocation left it (the flags of the Bayer and thumbnail handles 1, the record 4, and the
           // buffers 0x10 and 0x40, which ImageParam's sources look up; each handle not 0), its record the block the
           // EXIF set ran on (the packet's pExifParam) and the one TAKE's own lookup gives while it is allocated;
           // after the shot api_rec's free has left the entry's flags 0, and the lookup then gives none (its log)
           const T = rec.shot, sh = run?.shot, eb = sh?.entry ?? new Uint8Array(32), h16 = (o) => eb[o] | eb[o + 1] << 8;
           const flagsNow = T && sh ? ((b) => b[0] | b[1] << 8)(s2.lab.sim.read(T.record.table + T.record.entry * sh.id, 2)) : null;
-          ok(T && sh && used.includes('H-SHOTALLOC') && sh.id >= 1 && sh.id < T.record.ids && (sh.flags & 0x55) === 0x55 && [2, 10, 12, 16, 24].every((o) => h16(o) !== 0)
+          ok(T && sh && used.includes('H-SHOTALLOC') === !pl.session.camapp?.takepic_replies && sh.id >= 1 && sh.id < T.record.ids && (sh.flags & 0x55) === 0x55 && [2, 10, 12, 16, 24].every((o) => h16(o) !== 0)
             && sh.record === setRuns[0] && sh.record === ((eb[T.record.at] | eb[T.record.at + 1] << 8 | eb[T.record.at + 2] << 16 | eb[T.record.at + 3] << 24) >>> 0) && flagsNow === 0,
             `H-SHOTALLOC: the shot ${sh?.id} of TAKE's table (ids below ${T?.record.ids}), its flags 0x${sh?.flags?.toString(16)} (want the bits 0x55), its handles ${[2, 10, 12, 16, 24].map((o) => `+${o} 0x${h16(o).toString(16)}`).join(' ')} (each not 0), its record ${hx8(sh?.record)} the EXIF set's block ${hx8(setRuns[0])}; the entry's flags after the shot ${flagsNow} (want 0: freed)`);
-          // the still path's coverage (STILL_PATH; docs/hle-gaps.md 4.3.12): each landmark's runs in the shot, the
+          // the still path's coverage (STILL_PATH; docs/hle-gaps/4.3a.md 4.3.12): each landmark's runs in the shot, the
           // control (the per-shot EXIF fill) once, so an observer that never fires cannot pass
           const runs = still ? still.at.map(([what, , n]) => [what, n, still.runs.get(what)]) : [];
           const off = runs.filter(([, n, got]) => got !== n).map(([what, n, got]) => `${what} ${got} (want ${n})`);
@@ -750,26 +903,53 @@ export async function storageSession() {
           ok(y && y.status === 0 && y.free === 1 && y.header === HEADER && y.size === HEADER + stream.length && run.alive === 0, `REC_FILE's reply (S-RECREQ): ${JSON.stringify(y)}, pAlive ${run?.alive}`);
           ok(fill?.length === 1 && fill[0].mode === 4 && fill[0].dst === y?.addr && fill[0].bytes === HEADER && fill[0].value === 0, `the header area cleared by the imgpro unit natively (one linear fill of 0 over the buffer's ${HEADER} bytes): ${JSON.stringify(fill)}`);
           ok(y?.aspect === run.take[12417] && run.take[40401] === 1, `ImgAspect from the record's aspect, TAKE's setting 12417 (${run?.take?.[12417]}): ${y?.aspect}; the bracket's 40401 ${run?.take?.[40401]}`);
-          ok(x?.exif?.get(0x8827) === 25 && x?.exif?.get(0x8831) === 25, `the ISO REC_IMAGE derives from the record's +38174 0 (rec_bracket_after_trig 0x5053bfe2: the shot's record's +38174, on E146 and E147 +37826; on E143 also the SvAdj rec_bracket_update_iso 0x5053bca6 sets), ISO and StandardOutputSensitivity: ${x?.exif?.get(0x8827)} ${x?.exif?.get(0x8831)}`);
+          ok(x?.exif?.get(0x8827) === 200 && x?.exif?.get(0x8831) === 200, `the ISO REC_IMAGE derives from the record's +38174, the strobe decision's Sv (setting 50522, StlRdy1's request since 2026-11-22; 25 when it was 0) (rec_bracket_after_trig 0x5053bfe2: the shot's record's +38174, on E146 and E147 +37826; on E143 also the SvAdj rec_bracket_update_iso 0x5053bca6 sets), ISO and StandardOutputSensitivity: ${x?.exif?.get(0x8827)} ${x?.exif?.get(0x8831)}`);
+          // and that ISO is REC_IMAGE's converter's answer for the Sv, at the place src/fw/facts.mjs recImage reads on
+          // each body (fact rec_image iso; docs/hle-gaps/4.3.md 4.3.56), the Sv the strobe decision's setting 50522 at
+          // the picture (test_exifsrc.mjs pins the record's Sv to it); the converter's 320 for Sv 1706 the control that
+          // the place converts and does not answer 200 for every input
+          const conv = (sv) => s2.lab.call(rec.image.iso, { d0: sv, d1: 0, a0: 0 }, null, null, 2000000).d0;
+          const sv50522 = s2.lab.call(rec.image.settings, { d0: 50522, d1: 0, a0: 0 }, null, null, 2000000).d0 & 0xFFFF;
+          const isoConv = conv(sv50522), isoCtl = conv(1706);
+          ok(x?.exif?.get(0x8827) === isoConv && isoConv === 200 && isoCtl === 320, `the file's ISO ${x?.exif?.get(0x8827)} is REC_IMAGE's converter's (${hx8(rec.image.iso)}) answer ${isoConv} for setting 50522's Sv ${sv50522}; the converter's control, Sv 1706: ${isoCtl} (want 320)`);
         }
-        // the EXIF set natively where the rule reads it (E143, E146, E147; src/lab/rec.mjs S-EXIFPRM after H-RECPRECON,
-        // docs/hle-gaps.md 4.3.11): run once for the shot, on the packet's block, seen at its entry; in the file
+        // the EXIF set natively where the rule reads it (E143, E146, E147; src/lab/rec.mjs S-EXIFPRM after IMG_PRECON's
+        // init, H-RECPRECON's or on TAKE's native route H-EXPINIT's,
+        // docs/hle-gaps/4.3a.md 4.3.11): run once for the shot, on the packet's block, seen at its entry; in the file
         // (refs/exif.mjs) what it writes over the template's: X and Y resolution 350/1 (the template's 0/0), the
-        // digital zoom ratio 0/100 (S-EXIFPRM's 1/1 before), the time offsets; and its conversions of takepic's
+        // digital zoom ratio from the record's +38028 (100/100 since 2026-11-16: the shot-record fill's 100 where
+        // setting 33729 is not 1, 0x503bbca3, H-TAKEFILLS; 0/100 on S-EXIFPRM's copies before), the time offsets; and its conversions of takepic's
         // shooting values. Tv and Av come from TAKE's exposure record, which S-EXIFPRM fills with TAKE's own fill from
         // the settings store and copies as takepic does, with TAKE_EXPOSE's shutter range (src/fw/facts.mjs
-        // takeExposure, docs/hle-gaps.md 4.3.13): on E143 S-EXPOSE's plan published them, Tv 2052 for the default
+        // takeExposure, docs/hle-gaps/4.3a.md 4.3.13): on E143 S-EXPOSE's plan published them, Tv 2052 for the default
         // scene, which the set gives as 1/250 s (X); E146's and E147's own plan has Tv 1924, which their set gives as
         // 1/200 s (X). Until 2026-11-14 their start ended at a GUI state where S-EXPOSE does not plan, and this shot
         // (S1 and S2 from the start) found Tv 0, the set's 1 s; since then it ends on the shooting screen
-        // (src/lab/play.mjs H-CHAINREST). FNumber stays
-        // 0/10 (the lens flag +37982 bit 12 is takepic's lens step's, not run)
+        // (src/lab/play.mjs H-CHAINREST). FNumber was 0/10 until 2026-11-17 (the lens flag +37982 bit 12 is the lens
+        // fill's lens step's); since then the lens fill and the third fill run (H-TAKEFILLS, the EXIF set from the
+        // third fill) and FNumber is the set's of the plan's Av: E143 Av 1276, 56/10; E146 and E147 Av 1404, 63/10 (X)
         if (rec.exif_set()) {
           const used = pl.stand_ins_in_use();
           const EXPOSURE_TIME = { E143: '[1,250]', E146: '[1,200]', E147: '[1,200]' }[MODEL];
-          const want = `[350,1] [350,1] [0,100] ${EXPOSURE_TIME} [0,10]`;
+          const F_NUMBER = { E143: '[56,10]', E146: '[63,10]', E147: '[63,10]' }[MODEL];
+          const want = `[350,1] [350,1] [100,100] ${EXPOSURE_TIME} ${F_NUMBER}`;
           const tags = [[0x011A, 'ifd0'], [0x011B, 'ifd0'], [0xA404, 'exif'], [0x829A, 'exif'], [0x829D, 'exif']].map(([k, d]) => JSON.stringify(x?.[d]?.get(k)));
-          ok(used.includes('H-RECPRECON') && rec.precon_init && rec.exif_sets === 1 && setRuns.length === 1, `the EXIF set ran natively once, after H-RECPRECON (${used.filter((n) => /PRECON|EXIF/.test(n)).join(' ')}): ${rec.exif_sets} by the lab's count, ${setRuns.length} seen at its entry 0x${rec.R.exif.set.toString(16)}`);
+          // (IMG_PRECON's module init 0x502a49b3, whose white-balance table the set's gains read, runs once before the
+          // first picture: on TAKE's native route H-EXPINIT runs it at the start, as USTART2's stage does (0x501e8ec0),
+          // and H-RECPRECON does not run; on the stand-in route H-RECPRECON runs it at the first picture. The set runs
+          // once either way: from the lab's S-EXIFPRM, in TAKE's third fill where H-TAKEFILLS runs (docs/hle-gaps/4.1.md
+          // 4.1.32); with TAKE_MAIN's still states natively (take_still, E143's default since 4.1.33 round 3) TAKE_MAIN
+          // takes the take-picture request and runs its third fill itself, so the lab's count is 0 and the one run is
+          // the one seen at the set's entry (X, 2026-12-05)
+          const precon = rec.precon_by_rec() ? 'H-RECPRECON' : 'H-EXPINIT';
+          const preconRan = precon === 'H-RECPRECON' ? rec.precon_init : !rec.precon_init && !used.includes('H-RECPRECON');
+          const labSets = pl.session.camapp?.take?.still ? 0 : 1;
+          ok(used.includes(precon) && preconRan && rec.exif_sets === labSets && setRuns.length === 1, `the EXIF set ran natively once, after IMG_PRECON's init by ${precon} (${used.filter((n) => /PRECON|EXPINIT|EXIF/.test(n)).join(' ')}): ${rec.exif_sets} by the lab's count, ${setRuns.length} seen at its entry 0x${rec.R.exif.set.toString(16)}`);
+          // H-TAKEFILLS and S-EXIFPRM listed where they ran (rec.mjs recStandIns, docs/hle-gaps/4.3.md 4.3.55, 4.3.67):
+          // on TAKE's native still route TAKE_MAIN made the shot's fills and the lab ran neither (both counts 0)
+          const twoOf = ['H-TAKEFILLS', 'S-EXIFPRM'].filter((n) => used.includes(n)).join(' '), still2 = !!pl.session.camapp?.take?.still;
+          ok(still2 ? twoOf === '' && rec.take_fill_runs === 0 && rec.exif_params === 0 : twoOf === 'H-TAKEFILLS S-EXIFPRM' && rec.take_fill_runs === 1 && rec.exif_params === 1,
+            `H-TAKEFILLS and S-EXIFPRM in the list where they ran (${still2 ? 'native' : 'stand-in'} route): '${twoOf}', runs ${rec.take_fill_runs} and ${rec.exif_params}`);
           ok(tags.join(' ') === want && x?.exif?.get(0x9010) === x?.exif?.get(0x9011) && /^[+-]\d\d:\d\d$/.test(x?.exif?.get(0x9010) ?? ''),
             `the EXIF set's values: X and Y resolution, DigitalZoomRatio, ExposureTime and FNumber ${tags.join(' ')} (want ${want}), OffsetTime ${x?.exif?.get(0x9010)}`);
           // TAKE's exposure record as S-EXIFPRM copied it: its Tv (+6) and Av (+10) the settings 41002 and 41018 as
@@ -796,34 +976,57 @@ export async function storageSession() {
           lab.call(rec.R.clock_set, { a0: at }, null, null, 2000000);
           ok(withSet === '2025:03:04 05:06:08' && without === '', `a fresh block with the clock at 2025-03-04 05:06:08: the EXIF set's DateTimeOriginal '${withSet}', without it '${without}' (the template's)`);
         }
-        // the REC version before the family's (src/fw/facts.mjs recFileInline: E130, E133, E129): REC_FILE's reply to
+        // the bodies whose EXIF set the lab does not run (rec.mjs exif_values, fact exif_shot; docs/model-survey.md
+        // finding 175): ExposureTime, FNumber, ISO and FocalLength in the file are the plan's and the lens's. The plan
+        // to a third of a stop: the firmware's conversions round to its nominal values, the E118 family's f-number down
+        // (Av 1276, F5.6, is F5.0 in the file and on E118's screen, X), and exactly as the shooting screen shows them
+        // at the default scene (X, EXIF_SHOWN). Then two more blocks from S-EXIFPRM without a picture: at EV 8 they
+        // follow the plan there, and with the fact taken away (a build the rule does not read) they are the template's 0/100, 0/10, 0 and 0/10
+        if (!rec.exif_set()) {
+          const lab = s2.lab, E = FACTS[MODEL].exif_shot, KEYS = [0x829A, 0x829D, 0x8827, 0x920A], J = JSON.stringify;
+          const NEAR = 0.36;            // a third of a stop, and what a nominal value differs from its step by (F5.0: Av 1189)
+          const near = (v, w) => Math.abs(Math.log2(v / w)) < NEAR;
+          const follows = ([t, f, iso, fl], p) => !!p && near(t[0] / t[1], p.shutter_s) && Math.abs(2 * Math.log2(f[0] / f[1] / p.aperture)) < NEAR && near(iso, p.iso) && fl[0] / fl[1] === s2.camapp.lens_focal();
+          const inFile = KEYS.map((k) => x?.exif?.get(k)), plan = s2.camapp.plan;
+          ok(E && inFile.every((v) => v !== undefined) && follows(inFile, plan) && J(inFile) === J(EXIF_SHOWN[MODEL]), `ExposureTime, FNumber, ISO and FocalLength ${J(inFile)} are the plan's (${J(plan && [plan.shutter_s, plan.aperture, plan.iso])}), the lens's ${s2.camapp.lens_focal()} mm and what the screen shows (${J(EXIF_SHOWN[MODEL])})`);
+          const block = () => {
+            const at = rec.exif_param().x, two = (o) => [lab.sim.u32(at + o) >>> 0, lab.sim.u32(at + o + 4) >>> 0], b = lab.sim.read(at + E.iso.at, 2);
+            return [two(E.tv.at), two(E.av.at), b[0] | b[1] << 8, two(E.focal.at)];
+          };
+          pl.run_input({ type: 'scene', change: { ev: 8 } });
+          const dark = s2.camapp.expose(), at8 = block();
+          ok(follows(at8, dark) && J(at8) !== J(inFile) && dark.shutter_s > plan.shutter_s, `at EV 8 the four values are that plan's: ${J(at8)}, ${J(dark && [dark.shutter_s, dark.aperture, dark.iso])}`);
+          FACTS[MODEL].exif_shot = null;
+          let none;
+          try { none = block(); } finally { FACTS[MODEL].exif_shot = E; }
+          ok(J(none) === '[[0,100],[0,10],0,[0,10]]' && rec.exif_shot === null, `the control: without the rule's fact the four values stay the template's: ${J(none)}`);
+          // every tag of the file against the shot's record, by the body's own lists (test_exifold.mjs, finding 211)
+          foldFile(ok, { model: MODEL, lab, rec, block: data.subarray(12), seen: fold });
+        }
+        // the REC version before the family's (src/fw/facts.mjs recFileInline: E130, E133, E129, E132): REC_FILE's reply to
         // the requester taken with status 0, and the file's context, on rec_make_file's stack, read at the
-        // registration: its stamp the FAT stamp of the clock's date, as the directory entry's
+        // registration: its stamp the FAT stamp of the clock's date, as the directory entry's. Where REC_IMAGE runs
+        // natively too (all four) the reply is S-RECREQ's (checked above) and the stamp the registration's block's
         if (rec.R.reply && !rec.frame) {
           const fat = ((DATE[0] - 1980) << 25 | DATE[1] << 21 | DATE[2] << 16 | DATE[3] << 11 | DATE[4] << 5 | DATE[5] >> 1) >>> 0;
-          ok(rec.R.contexts === null && rec.reply?.status === 0 && rec.context?.stamp === fat && img?.file?.stamp === fat && e?.date === fat >>> 16 && e?.time === (fat & 0xFFFF),
-            `REC_FILE's reply taken (S-RECIMAGE) with status ${rec.reply?.status}, its context's stamp at the registration ${rec.context?.stamp} (the clock's ${fat}, the directory entry's ${e && (e.date << 16 | e.time) >>> 0})`);
+          const reply = whole ? rec.images[0]?.reply : rec.reply, held = whole ? rec.images[0]?.files[0] : rec.context;
+          ok(rec.R.contexts === null && reply?.status === 0 && held?.stamp === fat && img?.file?.stamp === fat && e?.date === fat >>> 16 && e?.time === (fat & 0xFFFF),
+            `REC_FILE's reply taken (${whole ? 'S-RECREQ' : 'S-RECIMAGE'}) with status ${reply?.status}, its stamp at the registration ${held?.stamp} (the clock's ${fat}, the directory entry's ${e && (e.date << 16 | e.time) >>> 0})`);
         }
         // the E118 family's REC version (src/lab/rec.mjs frame; docs/model-survey.md findings 143 to 146): REC_FILE's
         // own steps seen where they reach the file module and the file system, and the file's whole stream
         if (rec.frame) {
           const used = pl.stand_ins_in_use(), run = rec.records[0], C = STORAGE.rec.codes, hexs = (v) => v.map((n) => `0x${n.toString(16)}`).join(' ');
-          ok(['H-EXIFINIT', 'H-RECINIT', 'H-RECFILE', 'S-EXIFPRM', 'S-RECIMAGE', 'S-JPEGENC'].every((n) => used.includes(n)) && !used.includes('S-RECHDR'), `${MODEL}: rec_jpeg_exec and REC_FILE natively: ${used.filter((n) => /REC|EXIF|JPEG/.test(n)).join(' ')}`);
+          ok(['H-EXIFINIT', 'H-RECINIT', 'H-RECFILE', 'H-RECIMAGE', 'S-EXIFPRM', 'S-RECREQ', 'S-JPEGENC'].every((n) => used.includes(n)) && !used.includes('S-RECHDR'), `${MODEL}: rec_jpeg_exec and REC_FILE natively: ${used.filter((n) => /REC|EXIF|JPEG/.test(n)).join(' ')}`);
           const own = run?.requests.filter(([c]) => [C.open, C.write, C.entry, C.register, C.cancel, C.reserve].includes(c)) ?? [];
           ok(rec.records.length === 1 && JSON.stringify(own) === JSON.stringify([C.open, C.write, C.entry, C.register].map((c) => [c, 0])), `REC_FILE's requests to the file module, each answered 0: the open, the chain write, the entry, the registration (${hexs([C.open, C.write, C.entry, C.register])}; no reservation request 0x${C.reserve.toString(16)}): ${JSON.stringify(run?.requests.map(([c, v]) => [`0x${c.toString(16)}`, v]))}`);
           ok(run?.allocs.length === 1 && run.allocs[0].drive === 0 && run.allocs[0].bytes === want?.length && run.allocs[0].mode === 2, `the reservation is REC_FILE's own call of the file system's allocation, once, for drive 0, the file's ${want?.length} bytes, mode 2: ${JSON.stringify(run?.allocs)}`);
-          ok(run?.reply && run.reply.status === 0 && run.reply.free === 0 && run.reply.dst === 0, `REC_FILE's reply to the packet's ObjResponse taken (S-RECIMAGE), status 0 with Free 0 and Dst 0: ${JSON.stringify(run?.reply)}`);
+          ok(run?.reply && run.reply.status === 0 && run.reply.free === 1 && run.reply.dst === 0, `REC_FILE's reply to the packet's ObjResponse taken (S-RECREQ), status 0 with Free 1, which REC_IMAGE sets for the shot's last frame, and Dst 0: ${JSON.stringify(run?.reply)}`);
           // the header maker leaves APP1's last 2 bytes, the stream's SOI (on E143 the XMP's end overwrites them, X)
           ok(data && stream && data.subarray(HEADER).every((b, i) => b === stream[i]) && segs[1].at === 2 && segs[1].length === HEADER - 2, `after the ${HEADER}-byte header the bytes are the lab's whole JPEG stream, its SOI as APP1's last 2 bytes (APP1 of ${segs[1]?.length} bytes)`);
           // the directory entry's stamp is the capture's, packed from the shot's time record (the FAT date and time)
           const fd = (DATE[0] - 1980) << 9 | DATE[1] << 5 | DATE[2], ft = DATE[3] << 11 | DATE[4] << 5 | DATE[5] >> 1;
           ok(e && e.date === fd && e.time === ft && (e.attr & 0x20) !== 0 && img.file.stamp === ((fd << 16 | ft) >>> 0), `the directory entry's date and time 0x${e?.date.toString(16)} 0x${e?.time.toString(16)} are the clock's (0x${fd.toString(16)} 0x${ft.toString(16)}), an archive (attribute 0x${e?.attr.toString(16)}); the DCF block's stamp 0x${img.file.stamp?.toString(16)}`);
-          // the shooting values are the EXIF template's, held strictly: the EXIF set, which converts the record's Tv
-          // and Av, and REC_IMAGE's rec_bracket_after_trig, which converts its Sv, do not run, and the lab has no
-          // source for the three records on the family (docs/model-survey.md finding 147); a change that fills them
-          // updates this
-          const tags = [0x829A, 0x829D, 0x8827, 0x920A].map((k) => JSON.stringify(x?.exif?.get(k)));
-          ok(tags.join(' ') === '[0,100] [0,10] 0 [0,10]', `ExposureTime, FNumber, ISO and FocalLength are the template's 0/100, 0/10, 0 and 0/10: ${tags.join(' ')}`);
         }
       } else ok(data && want && data.every((b, i) => b === want[i]), 'the file\'s bytes are the JPEG the lab handed the file module');
       const d = data ? decodeJpeg(data) : null, [w, h, rows] = want ? s2.picture_frame(s2.camapp.views.get(img.release)) : [0, 0, []];
@@ -841,7 +1044,10 @@ export async function storageSession() {
       // same session, and its fnode of index 1 is the file's
       if (STORAGE.recorder || rec) {
         const lab = s2.lab, key = runtime(A(0x503FEEA4));
-        ok(!lab.hooks.has(key), 'with the DCF database the media API\'s image count runs natively (no S-CARD hook)');
+        // (S-PLAYSEQ's hook there, without the play module, answers for the movies of a card without a picture and passes
+        // every other kind)
+        const count = lab.hooks.get(key)?.[1] ?? null;
+        ok([null, 'S-PLAYSEQ (movies)'].includes(count), `with the DCF database the media API's image count runs natively, no S-CARD hook: ${count}`);
         const n = lab.call(A(0x503FEEA4), { d0: 0, d1: 1 }, null, null, 2000000).d0, f1 = s2.storage.fnode(1, 'test');
         ok(n === 1 && s2.camapp.card_images() === 1, `the firmware's own image count right after S2: ${n}, S-CARD's ${s2.camapp.card_images()}`);
         ok(f1 && f1.folder === img.file.folder && f1.number === img.file.number && s2.storage.fnode(2, 'test') === null, `the database's picture 1: ${JSON.stringify(f1)}, the file's ${img.file.folder}-${img.file.number}`);
@@ -864,6 +1070,10 @@ export async function storageSession() {
           ok(en && en.size === im?.file?.size && en.cluster === im.file.cluster && x?.exif?.get(0x9003) === x?.ifd0.get(0x132) && d?.width > 0, `${what}: its directory entry ${JSON.stringify(en && { size: en.size, cluster: en.cluster })} is the fnode's (${im?.file?.size} bytes from cluster ${im?.file?.cluster}), its Exif dated ${x?.exif?.get(0x9003)} and its JPEG decoding (${d?.width} x ${d?.height})`);
           const used = cam.images.slice(1, n).reduce((a, i) => a + Math.ceil(i.file.size / per), 0);
           ok(v.freeClusters() === free0 - used && v.fsInfo()?.free === v.freeClusters(), `${what}: the FAT's free clusters ${v.freeClusters()}, ${used} less than after the first picture (${free0}); FSInfo's ${v.fsInfo()?.free}`);
+          // (taken at EV 8, the brightness the checks of the first picture left: that plan's values, not the first's)
+          const shows = [0x829A, 0x829D, 0x8827, 0x920A].map((k) => x?.exif?.get(k)), v8 = rec.exif_shot;
+          ok(v8 && JSON.stringify(shows) === JSON.stringify([v8.time, v8.fnumber, v8.iso, v8.focal]) && v8.tv === cam.plan?.tv && v8.av === cam.plan?.av && v8.sv === cam.plan?.sv && JSON.stringify(shows) !== JSON.stringify(EXIF_SHOWN[MODEL]),
+            `${what}: its ExposureTime, FNumber, ISO and FocalLength ${JSON.stringify(shows)} are the conversions of the plan at EV 8 (Tv ${cam.plan?.tv}, Av ${cam.plan?.av}, Sv ${cam.plan?.sv})`);
           ok(rec.records.length === n && rec.waiting(), `${what}: REC_FILE handled ${rec.records.length} packets and waits on its queue again`);
         };
         shot(2, 'a second S2');
@@ -925,11 +1135,14 @@ const FORMAT_GOALS = [{ row: ['Card Formatting', 'Card Setup'] }, { pass: ['Sele
 // from the menu MENU opened to the Format's Yes taken: the keys and what the walker read for each
 async function walkToFormat(s, press) {
   const { MenuWalk } = await import('../src/lab/menuwalk.mjs');
-  const walk = new MenuWalk({ press: (k) => press(s, k), frame: () => s.frame('boundary'), draws: () => s.lab.draw_log });
+  const walk = new MenuWalk({ press: (k) => press(s, k), frame: () => s.frame('boundary'), draws: () => s.lab.draw_log, steps: () => s.osd_steps() });
   walk.to(FORMAT_GOALS);
   return walk.log;
 }
-async function hlsFormat(card, tag, ok, bad, notes) {
+// The file system the firmware gives a card (X, each body run: docs/hle-gaps/4.8.md 4.8.6, 4.8.7, 4.8.19): exFAT above
+// 32 GiB, else FAT32
+export const volumeType = (card) => (card.sectors > cardSectors(32) ? 'exFAT' : 'FAT32');
+export async function hlsFormat(card, tag, ok, bad, notes) {
   const { STORAGE: F } = await import('../src/lab/storage.mjs');
   if (F.hls.cab) return hlsFormatFamily(card, tag, ok, bad, notes);
   const { loadImage, loadBlock, loadNand, createHash } = await import('../checks/lib/env.mjs');
@@ -950,6 +1163,7 @@ async function hlsFormat(card, tag, ok, bad, notes) {
     const s = pl.session, lab = s.lab;
     s.idle_slice(lab.lab_time() + 1500e6);
     const first = openVolume(read), fresh = first.freeClusters();
+    ok(first.type === volumeType(card), `${tag}: the insertion's volume is ${volumeType(card)}: ${first.type}`);
     notes.push(`${tag}: before the menu's format: ${layout(mbrPartition(read(0, 1)), first)}`);
     press(s, 's2'); s.idle_slice(lab.lab_time() + 1000e6);
     const vol0 = openVolume(read), shooting = lab.state();
@@ -957,7 +1171,7 @@ async function hlsFormat(card, tag, ok, bad, notes) {
     press(s, 'menu');
     const menu = frame(s);
     // (with one card a body whose second slot the lab models shows no "Select Card to Set Up" panel, X,
-    // docs/hle-gaps.md 4.8.12: the walker passes that panel only where it shows)
+    // docs/hle-gaps/4.8.md 4.8.12: the walker passes that panel only where it shows)
     notes.push(`${tag}: the menu's path to the format: ${(await walkToFormat(s, press)).join('; ')}`);
     const busy = frame(s), media = s.camapp.media, t0 = lab.lab_time();
     ok((media.ctrl !== null || media.formats === 1) && media.started?.cmd === media.f.ctrl.format && media.started.media === 0, `${tag}: Format Card, Yes: the media control's start reached S-MDACTRL with the format's command for the first card: ${JSON.stringify(media.started)}`);
@@ -997,7 +1211,7 @@ async function hlsFormat(card, tag, ok, bad, notes) {
 // firmware unmounts and the screen loses the card's counts; back in, the firmware initialises and mounts the card again
 // (without a format: the volume it had, read back the same) and the counts come back; then S2's picture lands on the
 // card
-async function hlsOutIn(card, tag, ok, bad, notes) {
+export async function hlsOutIn(card, tag, ok, bad, notes) {
   const { STORAGE: F } = await import('../src/lab/storage.mjs');
   if (F.hls.cab) return hlsOutInFamily(card, tag, ok, bad, notes);
   const { loadImage, loadBlock, loadNand, createHash } = await import('../checks/lib/env.mjs');
@@ -1025,13 +1239,14 @@ async function hlsOutIn(card, tag, ok, bad, notes) {
     let refused = false;
     try { pl.run_input({ type: 'card', action: 'remove' }); } catch (e) { refused = /out of the slot already/.test(e.message); }
     ok(refused, `${tag}: a second removal is refused`);
-    const logged = st.log.length, t0 = lab.lab_time();
+    const logged = st.log.length, t0 = lab.lab_time(), writes = card.writes;
     const back = pl.run_input({ type: 'card', action: 'insert' });
     s.idle_slice(lab.lab_time() + 500e6);
     ok(st.card.present && st.mounted && st.insertions === 1 && lab.sim.read(st.f.detect, 2)[0] === detect && media.mount_state(4) === 8, `${tag}: in: the firmware mounted the card again (${back?.card?.drive_status}, detect state ${lab.sim.read(st.f.detect, 2)[0]}, ${detect} at the start)`);
     ok(st.commands - cmds > 20 && card.log.some(([i]) => i === 2), `${tag}: in: sd_mount initialised the card again (${st.commands - cmds} SD commands, CMD2 among them)`);
-    const vol = openVolume(read);
-    ok(vol.boot.every((b, i) => b === boot[i]) && (vol.type !== 'exFAT' || vol.check().length === 0), `${tag}: in: the card's ${vol.type} volume as it was (its boot sector unchanged: no format)`);
+    // (a format writes the boot sector it had, the volume serial being constant, docs/hle-gaps/4.8.md 4.8.6: so the writes)
+    const vol = openVolume(read), wrote = card.writes - writes, formats = st.log.slice(logged).filter(([k]) => k === 'format').length;
+    ok(wrote === 0 && formats === 0 && vol.boot.every((b, i) => b === boot[i]) && (vol.type !== 'exFAT' || vol.check().length === 0), `${tag}: in: the card's ${vol.type} volume as it was, not formatted (${formats} formats, ${wrote} sectors written, its boot sector compared)`);
     notes.push(`${tag}: the card put back at ${(t0 / 1e9).toFixed(3)} s of lab time: ${st.log.slice(logged).filter(([k]) => ['mount', 'format', 'drive'].includes(k)).map(([k, d]) => `${k} ${d}`).join('; ') || 'no mount, format or drive entry in the storage log'}`);
     const shots2 = lab.call(SHOTS, { d0: 0 }, null, null, 2000000).d0 | 0;
     ok(shots2 === shots && box(s) === counts, `${tag}: in: the counts are back (${shots2} shots, ${shots} before; the screen's counts as before)`);
@@ -1052,7 +1267,22 @@ async function hlsOutIn(card, tag, ok, bad, notes) {
 // Menu's first row, five tabs down; Card Setup offers All Erase and Format while the card holds a picture, and the
 // confirm's cursor is on No (X, the walker's notes). The path is checked by what the application does at its end: the
 // media control's start with the format's command, which S-MDAEND reads where the application makes it
-const familyPress = (s, k) => { s.key(k, 'down'); s.camapp.pump(); s.idle_slice(s.lab.lab_time() + 150e6); s.key(k, 'up'); s.camapp.pump(); s.idle_slice(s.lab.lab_time() + 600e6); };
+const familyPress = (s, k, probe = () => {}) => { s.key(k, 'down'); s.camapp.pump(); probe(); s.idle_slice(s.lab.lab_time() + 150e6); probe(); s.key(k, 'up'); s.camapp.pump(); s.idle_slice(s.lab.lab_time() + 600e6); probe(); };
+// The bodies whose start ends in the date and time setting on an unset clock (GUI state 0x1103), and the keys that
+// leave it, as bin/modelcheck.mjs START_PROMPT answers it (docs/model-survey.md findings 17 and 24; X, frames): the
+// TG-7's and the TG-5's Cancel on MENU, the industrial TG-5's five fields given their first values with UP and taken
+// with OK, the fifth OK setting the clock. S1 then leaves the clock warning (familyStart)
+export const START_PROMPT = { E145: ['menu'], E129: ['menu'], E132: ['up', 'ok', 'up', 'ok', 'up', 'ok', 'up', 'ok', 'up', 'ok'] };
+// the start, its date and time setting answered where the body opens one (held strictly: a start that ends elsewhere
+// fails), then S1 where it did (the clock warning off)
+const familyStart = (s, model) => {
+  s.idle_slice(s.lab.lab_time() + 1500e6);
+  const keys = START_PROMPT[model];
+  if (!keys) return;
+  if (s.lab.state() !== 0x1103) throw new Error(`${model}: the start ended in GUI state 0x${s.lab.state().toString(16)}, not the date and time setting 0x1103`);
+  for (const k of keys) familyPress(s, k);
+  familyPress(s, 's1'); s.idle_slice(s.lab.lab_time() + 1000e6);
+};
 const familyPlayer = async (card) => {
   const { loadImage, loadBlock, loadNand, createHash } = await import('../checks/lib/env.mjs');
   const { Player } = await import('../src/lab/player.mjs');
@@ -1067,34 +1297,44 @@ const familyPlayer = async (card) => {
 // docs/model-survey.md finding 129); then S2's picture lands on the card as the first file again
 async function hlsFormatFamily(card, tag, ok, bad, notes) {
   const { runtime } = await import('../src/lab/hle.mjs');
-  const { A } = await import('../src/fw/model.mjs');
+  const { A, MODEL } = await import('../src/fw/model.mjs');
   const { STORAGE } = await import('../src/lab/storage.mjs');
   const { SHOTS } = cardQueries(A), names = STORAGE.names, FILE1 = `DCIM/100${names.folder}/${names.file}0001.${names.ext}`;
   const read = (lba, n) => card.read(lba, n), pl = await familyPlayer(card);
   try {
     pl.open_session();
     const s = pl.session, lab = s.lab, media = s.camapp.media;
-    s.idle_slice(lab.lab_time() + 1500e6);
+    familyStart(s, MODEL);
     const first = openVolume(read), fresh = first.freeClusters(), shots0 = lab.call(SHOTS, { d0: 0 }, null, null, 2000000).d0 | 0;
+    ok(first.type === volumeType(card), `${tag}: the insertion's volume is ${volumeType(card)}: ${first.type}`);
     familyPress(s, 's2'); s.idle_slice(lab.lab_time() + 1000e6);
     const vol0 = openVolume(read), shooting = lab.state();
     ok(vol0.find(FILE1) && vol0.freeClusters() < fresh && s.camapp.images.length === 1, `${tag}: before the format: the picture's file on the card, ${vol0.freeClusters()} of ${fresh} clusters free`);
     familyPress(s, 'menu');
     ok(lab.state() !== shooting, `${tag}: MENU left the shooting screen (state 0x${lab.state().toString(16)})`);
-    notes.push(`${tag}: the menu's path to the format: ${(await walkToFormat(s, familyPress)).join('; ')}`);
-    // the format runs (S-MDAEND's start seen, its end not yet): the card input is refused, as E143's during S-MDACTRL
-    let held = false;
-    try { pl.run_input({ type: 'card', action: 'remove' }); } catch (e) { held = /media layer is busy/.test(e.message); }
-    ok(media.mda !== null && media.started?.cmd === media.f.cab.format && media.started.media === 0 && held && s.storage.card.present, `${tag}: the application's start with the format's command for the first card; while the format runs the card input is refused (start ${JSON.stringify(media.started)})`);
-    notes.push(`${tag}: the media control's start (the application's own): ${JSON.stringify(media.mda)}`);   // camapp's pump takes the log meanwhile
-    const t0 = lab.lab_time();
+    // the format runs (S-MDAEND's start seen, its end not yet): the card input is refused, as E143's during S-MDACTRL.
+    // Tried at the first look after the start, as Yes goes down: E133's format process sends its end 185 ms after that
+    // with DISPLAY as a kernel task, 380 ms with the lab's runs, whose vsync waits hold it up (X; docs/hle-gaps/4.1.md
+    // 4.1.52), and the look 150 ms into the press then comes after the end
+    // The format's time: from the press of the key whose press saw the start (Yes) to the first look that sees its end
+    let held = null, pressed = null, yes = null, done = null;
+    const probe = () => {
+      if (yes === null && media.started) yes = pressed;
+      if (done === null && media.formats) done = lab.lab_time();
+      if (held !== null || media.mda === null) return;
+      held = false;
+      try { pl.run_input({ type: 'card', action: 'remove' }); } catch (e) { held = /media layer is busy/.test(e.message); }
+    };
+    notes.push(`${tag}: the menu's path to the format: ${(await walkToFormat(s, (x, k) => { pressed = lab.lab_time(); familyPress(x, k, probe); })).join('; ')}`);
+    ok(media.started?.cmd === media.f.cab.format && media.started.media === 0 && held === true && s.storage.card.present, `${tag}: the application's start with the format's command for the first card; while the format runs the card input is refused (start ${JSON.stringify(media.started)}, the input ${held === null ? 'not tried' : held ? 'refused' : 'taken'})`);
+    notes.push(`${tag}: the media control's start (the application's own): ${JSON.stringify(media.started)}, the format ${media.mda === null ? 'over' : 'running'} after the walk`);   // camapp's pump takes the log meanwhile
     for (let i = 0; i < 100 && media.formats === 0; i++) s.idle_slice(lab.lab_time() + 50e6);
-    const took = lab.lab_time() - t0;
+    const took = (done ?? lab.lab_time()) - (yes ?? NaN);
     s.idle_slice(lab.lab_time() + 1000e6);
     const log = media.log.concat(s.camapp.log.filter(([k]) => k.startsWith('media')).map(([k, d]) => [k.slice(6), d]));
     ok(media.formats === 1 && media.ended === 1 && media.mda === null, `${tag}: Format, Yes: the application's media control started the format and S-MDAEND ran its end: ${JSON.stringify(media.status())}`);
     const vol = openVolume(read);
-    notes.push(`${tag}: the menu's format done within ${(took / 1e6).toFixed(0)} ms of lab time after Yes (50 ms steps): ${layout(mbrPartition(read(0, 1)), vol)}`);
+    notes.push(`${tag}: the menu's format done within ${(took / 1e6).toFixed(0)} ms of lab time after Yes's press (looks as it goes down, 150 and 750 ms into the press, then every 50 ms): ${layout(mbrPartition(read(0, 1)), vol)}`);
     ok(vol.type === first.type && vol.label === first.label && vol.list().length === 0, `${tag}: read back: a ${vol.type} '${vol.label.trim()}' volume (the insertion's ${first.type} '${first.label.trim()}') with an empty root: ${JSON.stringify(vol.list().map((e) => e.name))}`);
     ok(!vol.find(FILE1) && vol.freeClusters() === fresh, `${tag}: the picture is gone: ${vol.freeClusters()} clusters free, a fresh volume's ${fresh}`);
     if (vol.type === 'exFAT') ok(vol.check().length === 0 && vol.backupMatches(), `${tag}: the formatted exFAT volume is consistent`);
@@ -1120,7 +1360,7 @@ async function hlsFormatFamily(card, tag, ok, bad, notes) {
 // application's); in, the card initialised and mounted again without a format, the screen as before (the whole frame)
 // and the count the same; then S2's picture lands on the card
 async function hlsOutInFamily(card, tag, ok, bad, notes) {
-  const { A } = await import('../src/fw/model.mjs');
+  const { A, MODEL } = await import('../src/fw/model.mjs');
   const { STORAGE } = await import('../src/lab/storage.mjs');
   const { SHOTS } = cardQueries(A), names = STORAGE.names, FILE1 = `DCIM/100${names.folder}/${names.file}0001.${names.ext}`;
   const read = (lba, n) => card.read(lba, n), pl = await familyPlayer(card);
@@ -1128,7 +1368,7 @@ async function hlsOutInFamily(card, tag, ok, bad, notes) {
   try {
     pl.open_session();
     const s = pl.session, lab = s.lab, st = s.storage, media = s.camapp.media, slot = media.f.slots[0];
-    s.idle_slice(lab.lab_time() + 1500e6);
+    familyStart(s, MODEL);
     familyPress(s, 's1'); s.idle_slice(lab.lab_time() + 1000e6);
     const before = screen(s), shots = lab.call(SHOTS, { d0: 0 }, null, null, 2000000).d0 | 0, cmds = st.commands;
     const detect = lab.sim.read(st.f.detect, 2)[0], boot = openVolume(read).boot.slice();
@@ -1141,14 +1381,20 @@ async function hlsOutInFamily(card, tag, ok, bad, notes) {
     let refused = false;
     try { pl.run_input({ type: 'card', action: 'remove' }); } catch (e) { refused = /out of the slot already/.test(e.message); }
     ok(refused, `${tag}: a second removal is refused`);
-    const logged = st.log.length, t0 = lab.lab_time();
+    const logged = st.log.length, t0 = lab.lab_time(), writes = card.writes;
     const back = pl.run_input({ type: 'card', action: 'insert' });
     s.idle_slice(lab.lab_time() + 1500e6);
     ok(st.card.present && st.mounted && st.insertions === 1 && lab.sim.read(st.f.detect, 2)[0] === detect && media.mount_state(slot.kind) === media.f.mount.mounted, `${tag}: in: the firmware mounted the card again (${back?.card?.drive_status}, detect state ${lab.sim.read(st.f.detect, 2)[0]}, ${detect} at the start)`);
     ok(st.commands - cmds > 20 && card.log.some(([i]) => i === 2), `${tag}: in: sd_mount initialised the card again (${st.commands - cmds} SD commands, CMD2 among them)`);
-    ok(openVolume(read).boot.every((b, i) => b === boot[i]), `${tag}: in: the card's volume as it was (its boot sector unchanged: no format)`);
+    const wrote = card.writes - writes, formats = st.log.slice(logged).filter(([k]) => k === 'format').length;   // (as hlsOutIn: the boot sector alone does not show a format)
+    ok(wrote === 0 && formats === 0 && openVolume(read).boot.every((b, i) => b === boot[i]), `${tag}: in: the card's volume as it was, not formatted (${formats} formats, ${wrote} sectors written, its boot sector compared)`);
     const shots2 = lab.call(SHOTS, { d0: 0 }, null, null, 2000000).d0 | 0;
-    ok(shots2 === shots && screen(s) === before, `${tag}: in: the count back (${shots2} shots, ${shots} before) and the screen as before the removal`);
+    // E132 blinks a LOG indicator at (61..120, 362..391) after the card comes back, 200 ms on in a 450 ms period (X, a
+    // 50 ms trace over 3 s, the same with and without H-QUEUEBIND, docs/hle-gaps/4.6.md 4.6.20): the screen as before is
+    // looked for over one period, in 50 ms slices, from the 1.5 s on (the other bodies match at once)
+    let same = screen(s) === before;
+    for (let k = 0; !same && k < 10; k++) { s.idle_slice(lab.lab_time() + 50e6); same = screen(s) === before; }
+    ok(shots2 === shots && same, `${tag}: in: the count back (${shots2} shots, ${shots} before) and the screen as before the removal`);
     notes.push(`${tag}: the card put back at ${(t0 / 1e9).toFixed(3)} s of lab time: ${st.log.slice(logged).filter(([k]) => ['mount', 'format', 'drive'].includes(k)).map(([k, d]) => `${k} ${d}`).join('; ')}`);
     familyPress(s, 's2'); s.idle_slice(lab.lab_time() + 1000e6);
     const e = openVolume(read).find(FILE1);
@@ -1159,8 +1405,8 @@ async function hlsOutInFamily(card, tag, ok, bad, notes) {
 }
 
 // The HLS media side alone (--hls): Card Formatting from the menu and the card out and in on a blank 8 GiB card each,
-// on the body of OM_EMU_MODEL whose card_fs runs it (bin/test.mjs runs it on the bodies whose --session it does not
-// run, and on the E118 family)
+// on the body of OM_EMU_MODEL whose card_fs runs it. --session runs the same two, so bin/test.mjs runs this on the bodies
+// alone whose --session it does not run (E139 and E140)
 export async function storageHls() {
   const bad = [], notes = [];
   let checks = 0;
@@ -1182,14 +1428,24 @@ function layout(p, v) {
   return `${part}; ${v.type} '${v.label.trim()}', ${v.spc * SECTOR / 1024} KiB clusters, ${v.clusters} of them, ${v.freeClusters()} free; ${geo}`;
 }
 
+// An SDXC card's volume: exFAT, and on 64 and 128 GiB the clusters the firmware's format gives (X: E143, 4.8.6; 64 GiB on
+// E146, E147, E148 and E139, 4.8.19)
+const EXFAT_CLUSTERS = { 64: 523008, 128: 1047296 };
+export function exfatLayout(card, gib, tag, ok) {
+  let v = null, why = '';
+  try { v = openVolume((lba, n) => card.read(lba, n)); } catch (e) { why = e.message; }
+  const want = EXFAT_CLUSTERS[gib];
+  ok(v?.type === 'exFAT' && (want === undefined || (v.spc === 256 && v.clusters === want)), `${tag}: the volume is exFAT${want ? `, ${want} clusters of 256 sectors` : ''}: ${v ? `${v.type}, ${v.clusters} of ${v.spc}` : why}`);
+}
+
 // (firmware) blank SDXC cards (64 and 128 GiB) in a player on the body of OM_EMU_MODEL (E143 by default; its card_fs
-// native). The firmware's code for a card above 32 GiB is not read; E143's format gives the card exFAT in an MBR
-// partition (X, docs/hle-gaps.md 4.8.6), and another body's may differ. So this checks only what holds whichever
-// file system the firmware picks (the insertion formats the blank card and mounts it, the volume reads back
-// independently through refs/volume.mjs and is consistent, S2's picture file is found with its bytes, the firmware
-// counts remaining shots from the card) and reports what it finds as notes: the insertion's lab times, the partition
-// and the file system's layout, the remaining shots and the movie time (803 shots and 5:25 on the 8 GiB
-// card, docs/hle-gaps.md 4.8.2; the shooting screen draws the query's answer, modelcheck's count probe)
+// native). The firmware's code for a card above 32 GiB is not read; the format gives the card exFAT in an MBR
+// partition on E143, whose layout is checked (exfatLayout), and on each other body run (X, docs/hle-gaps/4.8.md 4.8.6).
+// This checks that type (volumeType) and what holds whichever file system the firmware picks (the insertion formats the blank card and mounts it, the volume
+// reads back independently through refs/volume.mjs and is consistent, S2's picture file is found with its bytes, the
+// firmware counts remaining shots from the card) and reports what it finds as notes: the insertion's lab times, the
+// partition and the file system's layout, the remaining shots and the movie time (803 shots and 5:25 on the 8 GiB
+// card, docs/hle-gaps/4.8.md 4.8.2; the shooting screen draws the query's answer, modelcheck's count probe)
 export async function storageSdxc(sizes = [64, 128], hlsSizes = [64]) {
   const bad = [], notes = [];
   let checks = 0;
@@ -1214,7 +1470,9 @@ export async function storageSdxc(sizes = [64, 128], hlsSizes = [64]) {
       ok(st && st.mounted && st.formatted, `${tag}: the insertion formatted the blank card and mounted it: ${JSON.stringify(st && { mounted: st.mounted, formatted: st.formatted, drive_status: st.drive_status })}`);
       notes.push(`${tag}: the insertion: ${(st?.log ?? []).filter(([k]) => ['mount', 'format', 'drive'].includes(k)).map(([k, d]) => `${k} ${d}`).join('; ')}`);
       const vol = openVolume(read);
+      ok(vol.type === volumeType(card), `${tag}: the firmware's volume is ${volumeType(card)}: ${vol.type}`);
       notes.push(`${tag}: ${layout(mbrPartition(read(0, 1)), vol)}`);
+      if (MODEL === 'E143') exfatLayout(card, gib, tag, ok);
       ok(vol.start + vol.total <= card.sectors, `${tag}: the volume (${vol.total} sectors at ${vol.start}) fits the card's ${card.sectors}`);
       if (vol.type === 'exFAT') {
         const problems = vol.check();
@@ -1225,9 +1483,10 @@ export async function storageSdxc(sizes = [64, 128], hlsSizes = [64]) {
       }
       // S2 with S-SCENE's live view (the E143 family): the picture's file through the file module (S-RECFILE)
       for (const inp of [...(LIVE_VIEW ? [{ type: 'scene', change: { liveview: true } }] : []), { type: 'token', token: 'WAIT:100' }, { type: 'key', id: 's1', action: 'down' },
-        { type: 'key', id: 's2', action: 'down' }, { type: 'token', token: 'WAIT:700' }, { type: 'key', id: 's2', action: 'up' }, { type: 'key', id: 's1', action: 'up' }]) pl.run_input(inp);
+        { type: 'key', id: 's2', action: 'down' }, { type: 'token', token: 'WAIT:700' }, { type: 'key', id: 's2', action: 'up' }, { type: 'key', id: 's1', action: 'up' },
+        { type: 'token', token: 'WAIT:300' }]) pl.run_input(inp);   // (the capture's end: test_cardfs.mjs cardfsSession's SHOT)
       const s = pl.session, lab = s.lab, img = s.camapp.images[0];
-      const want = img ? jpegOfFrame(s.picture_frame(s.camapp.views.get(img.release) ?? null)) : null;
+      const want = img ? jpegOfFrame(s.picture_frame(s.camapp.views.get(img.release) ?? null), s.camapp.play_native ? { dht: s.camapp.play_native.dht } : {}) : null;   // A-JPEGDHT-1
       // with REC_FILE natively (src/lab/rec.mjs): the firmware's header, then the stream but its SOI, which the header's
       // XMP segment ends over
       const { encoderStream } = await import('../src/lab/rec.mjs');
@@ -1249,25 +1508,63 @@ export async function storageSdxc(sizes = [64, 128], hlsSizes = [64]) {
     try { pl.close_session(); } catch { /* closed */ }
   }
   // the HLS media side with an SDXC card where the body runs it (card_fs.hls): Card Formatting from the menu and the
-  // card out and in, each on a blank card the insertion formats (docs/hle-gaps.md 4.8.6)
+  // card out and in, each on a blank card the insertion formats (docs/hle-gaps/4.8.md 4.8.6)
   if (STORAGE.hls) {
     for (const gib of hlsSizes) {
       const tag = `${MODEL} ${gib} GiB`;
-      await hlsFormat(new SdCard({ sectors: cardSectors(gib) }), tag, ok, bad, notes);
-      await hlsOutIn(new SdCard({ sectors: cardSectors(gib) }), tag, ok, bad, notes);
+      for (const run of [hlsFormat, hlsOutIn]) {
+        const card = new SdCard({ sectors: cardSectors(gib) });
+        await run(card, tag, ok, bad, notes);
+        if (MODEL === 'E143') exfatLayout(card, gib, `${tag}, ${run.name}`, ok);
+      }
     }
   }
   return { checks, bad, notes };
 }
 
 // The second card slot (src/lab/storage.mjs S-SDCARD's slots, src/lab/media.mjs S-MEDIA and S-CARD's flags,
-// src/lab/camapp.mjs S-CARD's save slot; docs/hle-gaps.md 4.8.12) on the body of OM_EMU_MODEL (card_fs.second_slot:
+// src/lab/camapp.mjs S-CARD's save slot; docs/hle-gaps/4.8.md 4.8.12) on the body of OM_EMU_MODEL (card_fs.second_slot:
 // E143, E146). X unless tagged; the row's pixels are E143's (test_camapp.mjs FRAMES_SLOT_ROW pinned them between
 // camapp 3 and camapp 1 while one card answered both ports)
 const SLOT_ROW = { pixels: 4602, box: [38, 283, 871, 327] };
 // the media status's bits (api_media 0x503f0bd7's, D): no card (the drive status 1), a card with no file system (X),
 // the card present, the DCF mount
 const MS_NO_CARD = 1, MS_UNFORMATTED = 4, MS_CARD = 0x80, MS_MOUNTED = 0x1000;
+// the still Card Slot Settings' Save Settings by the menu's English texts (the icon codes the firmware draws before
+// them, @A030@: the still's, X), and the panel's six settings as it titles them, by position (@A032@ the arrow down,
+// @A033@ up; X, E143 and E146): Standard, Auto Switch, Dual Independent and Dual Same, each one's position its value
+// of setting 1129 (X for 4 and 5 here; the rest D, docs/hle-gaps/4.8.md 4.8.12's reading of the record controller)
+const SAVE_GOALS = [{ row: ['@A030@Card Slot Settings'] }, { row: ['@A030@Save Settings'] }];
+// rec_file_record_DoubleSlot, validateAutoCardSwitch and the application's error factor of each slot (E143's, D:
+// docs/hle-gaps/4.8.md 4.8.10, 4.8.12 and 4.8.14), and the auto switch's own setting (1134: 1 in the lab's store, X)
+const DOUBLE_SLOT_E143 = 0x5053F97D, AUTO_SWITCH_E143 = 0x5107DCF5, SLOT_FACTOR_E143 = 0x603661A8, AUTO_ON = 1134;
+const SAVE_NAMES = ['Standard', 'Auto Switch', 'Dual Independent@A032@', 'Dual Independent@A033@', 'Dual Same@A032@', 'Dual Same@A033@'];
+// Dual Independent with the slots' settings different (docs/hle-gaps/4.8.md 4.8.24, E143): MODE_QUALITY_SLOT2 (1096,
+// the firmware's name table), a group of itself and MODE_RAW_SLOT2 (1097), set through the store's group setter with
+// one of its descriptor's allowed records: (0, 0), the quality SQ2 (MODE_SQ2_S / MODE_SQ2_Q are the quality data's
+// index 0), whose value-table entry the getter then reads (13, X); (1, 0), HQ, the store's default of both slots (the
+// getter's 11, X). The maker notes' AspectFrame (ImageProcessing 0x1113) and CompressionFactor (CameraSettings
+// 0x050d) of each card's file as the firmware's header maker writes them for HQ and SQ2 (X, exiftool and
+// olympusNote below)
+const QUALITY_SLOT2 = 1096, SQ2 = 0, SQ2_VALUE = 13, HQ = 1;
+const SLOT_FRAMES = [[0, 0, 5183, 3887], [0, 0, 3199, 2399]], SLOT_COMPRESSION = [[4, 1], [8, 1]];
+// An independent reader of an OM / Olympus maker note (the published layout: the 12-byte "OM SYSTEM" name, II, the
+// version, then an IFD at 16 whose offsets, and its sub-IFDs', count from the maker note's start; CameraSettings at
+// tag 0x2020, ImageProcessing at 0x2040): {frame: ImageProcessing's AspectFrame 0x1113, compression: CameraSettings'
+// CompressionFactor 0x050d [num, den]}, or null
+function olympusNote(jpeg) {
+  const x = readExif(jpeg), mn = x?.exif?.get(0x927C);
+  if (!mn || String.fromCharCode(...mn.subarray(0, 9)) !== 'OM SYSTEM' || mn[12] !== 0x49 || mn[13] !== 0x49) return null;
+  const u16 = (o) => mn[o] | mn[o + 1] << 8, u32 = (o) => (u16(o) | u16(o + 2) << 16) >>> 0;
+  const entry = (ifd, tag) => { for (let k = 0, n = u16(ifd); k < n; k++) { const e = ifd + 2 + 12 * k; if (u16(e) === tag) return { type: u16(e + 2), count: u32(e + 4), e }; } return null; };
+  const sub = (tag) => { const t = entry(16, tag); return t ? u32(t.e + 8) : null; };
+  const cs = sub(0x2020), ip = sub(0x2040);
+  const fr = ip !== null ? entry(ip, 0x1113) : null, cf = cs !== null ? entry(cs, 0x050d) : null;
+  return {
+    frame: fr && fr.type === 3 && fr.count === 4 ? [0, 1, 2, 3].map((i) => u16(u32(fr.e + 8) + 2 * i)) : null,
+    compression: cf && cf.type === 5 && cf.count === 1 ? [u32(u32(cf.e + 8)), u32(u32(cf.e + 8) + 4)] : null,
+  };
+}
 export async function storageSlots() {
   const bad = [], notes = [];
   let checks = 0;
@@ -1279,12 +1576,13 @@ export async function storageSlots() {
   const { STORAGE: F, SECOND, DRIVE_NO_CARD } = await import('../src/lab/storage.mjs');
   if (!F?.slots) return { checks: 1, bad: [`${MODEL}: the lab does not model a second card slot (src/fw/models.mjs card_fs.second_slot)`], notes };
   const H = F.hls, FLAG = H.ctrl.flag[1], { mode: MODE, slot: SAVE } = F.slots.record, { SHOTS } = cardQueries(A);
-  const names = F.names, DIR = `DCIM/100${names.folder}`, file = (n) => `${DIR}/${names.file}${String(n).padStart(4, '0')}.${names.ext}`;
+  const { runtime } = await import('../src/lab/hle.mjs');
+  const names = F.names, names0 = names, DIR = `DCIM/100${names.folder}`, file = (n) => `${DIR}/${names.file}${String(n).padStart(4, '0')}.${names.ext}`;
   const hx = (v) => '0x' + (v >>> 0).toString(16), J = JSON.stringify;
   const holder = (card) => ({ open: () => card, save() {} });
   const env = () => ({ rom: loadImage(), resBlock: loadBlock(), nand: loadNand(), createHash, wallClock: () => performance.now() / 1000 });
   const player = (card, card2 = null, camapp = 1) => {
-    const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true },
+    const pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, camapp: '1' },
       { ...env(), card: holder(card), ...(card2 ? { card2: holder(card2) } : {}) });
     if (camapp === 3) { pl.camapp_components = true; pl.camapp_native_tra = true; }
     pl.open_session();
@@ -1315,6 +1613,25 @@ export async function storageSlots() {
   const empty = (x, d) => x.det[d] !== 0 && x.drive[d] === DRIVE_NO_CARD && x.api[d] === MS_NO_CARD;
   const cardA = new SdCard(), cardB = new SdCard();
   let menu1 = null, menu2 = null;
+  // the still Save Settings panel (MENU, then the walker to Card Slot Settings and Save Settings; the panel opens with
+  // its cursor on the setting's value): its titles from the first position to the last where names is given (LEFT
+  // to the first, RIGHT on), then the position pos taken with OK, and MENU back to the shooting screen. Returns the
+  // title taken
+  const top = (s) => screenTexts(s.lab.draw_log, s.frame('boundary')).find((t) => t.box[1] === 0)?.text ?? null;
+  const choose = (s, pos, names = null) => {
+    press(s, 'menu');
+    new MenuWalk({ press: (k) => press(s, k), frame: () => s.frame('boundary'), draws: () => s.lab.draw_log }).to(SAVE_GOALS);
+    for (let i = s.lab.get(MODE); i > 0; i--) press(s, 'left');
+    if (names) {
+      names.push(top(s));
+      for (let i = 1; i < SAVE_NAMES.length; i++) { press(s, 'right'); names.push(top(s)); }
+      for (let i = SAVE_NAMES.length - 1; i > 0; i--) press(s, 'left');
+    }
+    for (let i = 0; i < pos; i++) press(s, 'right');
+    const title = top(s);
+    press(s, 'ok'); press(s, 'menu'); idle(s, 300);
+    return title;
+  };
   // the node host's second card (host/card.mjs secondCard): none without an option, a blank card of the size asked
   // for, a file's card, and the first slot's file refused
   {
@@ -1339,7 +1656,7 @@ export async function storageSlots() {
     try { s.storage.put_card(s.storage.card); } catch (e) { refused = e.message; }
     ok(/each slot takes a card of its own/.test(refused ?? ''), `the first slot's card is refused for the second slot: ${refused}`);
     menu1 = menu(s);
-    // the count and the record destination follow the save slot (the firmware's own query and S-CARD's save_slot)
+    // the count and the record destination follow the save slot (the firmware's own query and S-CARD's record_cards)
     const n0 = shots(s);
     s.set(SAVE, 1); idle(s, 300);
     const n1 = shots(s);
@@ -1351,11 +1668,11 @@ export async function storageSlots() {
     const f1 = has(cardA, 1);
     ok(s.storage.files.length === 1 && s.storage.files[0].path.startsWith(`${names.drive}:`) && f1 && f1.size === s.storage.files[0].size && s.camapp.card_images(0) === 1,
       `one card, the save slot back at slot 1: S2's file ${s.storage.files[0]?.path} on the card (${f1?.size} bytes, read independently), the firmware's image count ${s.camapp.card_images(0)}`);
-    // the double-slot record modes are refused
+    // Dual Independent with the arrow down and one card is a release without a card: no file (src/lab/camapp.mjs
+    // media_counted, docs/hle-gaps/4.3.md 4.3.124); with two each gets its JPEG (docs/hle-gaps/4.8.md 4.8.24)
     s.set(MODE, 2); idle(s, 300);
-    let stop = null;
-    try { shoot(s); } catch (e) { stop = e.message; }
-    ok(/double-slot record/.test(stop ?? ''), `the save mode (setting ${MODE}) 2: S2 stops the session, the double-slot record not made: ${(stop ?? 'no stop').slice(0, 160)}`);
+    shoot(s);
+    ok(s.storage.files.length === 1 && s.camapp.images.length === 1 && s.camapp.card_images(0) === 1, `the save mode (setting ${MODE}) 2, one card: S2 makes no file: ${J(s.storage.files.map((f) => f.path))}`);
   } catch (e) { bad.push(`one card: ${e.message.slice(0, 500)}`); }
   try { pl?.close_session(); } catch { /* closed */ }
   for (const c of [cardA]) { c.state = 'idle'; c.selected = false; c.bus4 = false; }
@@ -1376,16 +1693,18 @@ export async function storageSlots() {
       `the menu with two cards against one: the movie Card Slot Settings row enabled, ${row?.pixels} pixels in ${J(row?.box)}${ON_LAB_MODEL ? ` (want ${SLOT_ROW.pixels} in ${J(SLOT_ROW.box)})` : ''}`);
     // the save slot picks the card
     s.set(SAVE, 1); idle(s, 300);
+    const other = cardB.writes;
     shoot(s);
-    const f2 = has(cardA, 2), second = st.files[0];
-    ok(st.files.length === 1 && second.path.startsWith(`${String.fromCharCode(names.drive.charCodeAt(0) + 1)}:`) && second.number === 2 && f2 && f2.size === second.size && has(cardA, 1) && !has(cardB, 1)
+    const f2 = has(cardA, 2), second = st.files[0], stray = cardB.writes - other;
+    ok(st.files.length === 1 && second.path.startsWith(`${String.fromCharCode(names.drive.charCodeAt(0) + 1)}:`) && second.number === 2 && f2 && f2.size === second.size && has(cardA, 1) && stray === 0 && vol(cardB) && !has(cardB, second.number)
       && cardA.writes > writes && s.camapp.card_images(1) === 2 && s.camapp.card_images(0) === 0,
-      `the save slot at slot 2: S2's file ${second?.path} is on the second card (${f2?.size} bytes beside its first picture, read independently) and not on the first; the image counts ${s.camapp.card_images(0)} and ${s.camapp.card_images(1)}`);
+      `the save slot at slot 2: S2's file ${second?.path} is on the second card (${f2?.size} bytes beside its first picture, read independently) and not on the first (${stray} sectors written); the image counts ${s.camapp.card_images(0)} and ${s.camapp.card_images(1)}`);
     s.set(SAVE, 0); idle(s, 300);
+    const other2 = cardA.writes;
     shoot(s);
-    const f1 = has(cardB, 1);
-    ok(st.files.length === 2 && st.files[1].path.startsWith(`${names.drive}:`) && f1 && f1.size === st.files[1].size && !has(cardA, 3) && s.camapp.card_images(0) === 1,
-      `the save slot at slot 1: S2's file ${st.files[1]?.path} is on the first card (${f1?.size} bytes) and the second card got none`);
+    const f1 = has(cardB, 1), stray2 = cardA.writes - other2;   // (the picture is number 1 here: a copy would replace the second card's own)
+    ok(st.files.length === 2 && st.files[1].path.startsWith(`${names.drive}:`) && f1 && f1.size === st.files[1].size && stray2 === 0 && s.camapp.card_images(0) === 1,
+      `the save slot at slot 1: S2's file ${st.files[1]?.path} is on the first card (${f1?.size} bytes) and the second card got none (${stray2} sectors written)`);
     // the second card out and in while the camera runs, then the first
     const out = pl.run_input({ type: 'card', action: 'remove', slot: 2 });
     idle(s, 1000);
@@ -1401,21 +1720,143 @@ export async function storageSlots() {
     idle(s, 1000);
     y = state(s);
     ok(empty(y, 0) && mounted(y, 1) && y.flags.join() === '0,1', `the first card out: slot 1 empty to the firmware (drive status ${hx(y.drive[0])}), the second still mounted: ${show(y)}`);
+    const wB = cardB.writes;
     pl.run_input({ type: 'card', action: 'insert' });
     idle(s, 1500);
     y = state(s);
-    ok(mounted(y, 0) && mounted(y, 1) && y.flags.join() === '1,1', `the first card in again: both mounted: ${show(y)}`);
+    ok(mounted(y, 0) && mounted(y, 1) && y.flags.join() === '1,1' && cardB.writes === wB && has(cardB, 1)?.size === f1?.size && s.camapp.card_images(0) === 1,
+      `the first card in again: both mounted, its picture still there (${has(cardB, 1)?.size} bytes, count ${s.camapp.card_images(0)}, ${cardB.writes - wB} sectors written): ${show(y)}`);
     let twice = null;
     try { pl.run_input({ type: 'card', action: 'insert', slot: 2 }); } catch (e) { twice = e.message; }
     ok(/in the slot already/.test(twice ?? ''), `a second insert into slot 2 is refused: ${twice}`);
   } catch (e) { bad.push(`two cards: ${e.message.slice(0, 500)}`); }
   try { pl?.close_session(); } catch { /* closed */ }
 
+  // ---- the save settings from the camera's own menu (Card Slot Settings, Save Settings; docs/hle-gaps/4.8.md 4.8.14),
+  // both cards in (the first formatted by the firmware above, the second with its two pictures): the six settings'
+  // names as the panel titles them, each position the setting's value; Dual Same (the arrow down, then up) records S2's
+  // picture on both cards through REC_FILE's double-slot record, the same bytes under each card's own next DCF
+  // number; with the arrow up and the second card out, on the first card alone; with the arrow down (set through the
+  // store's setter) and one card, no file (the second card is put back in its slot for the sessions after)
+  try {
+    for (const c of [cardA, cardB]) { c.state = 'idle'; c.selected = false; c.bus4 = false; }
+    pl = player(cardB, cardA);
+    const s = pl.session, st = s.storage;
+    idle(s, 1500);
+    const names = [], t4 = choose(s, 4, names);
+    ok(J(names) === J(SAVE_NAMES) && t4 === SAVE_NAMES[4] && s.lab.get(MODE) === 4,
+      `Save Settings: the panel's six settings ${J(names)} (want ${J(SAVE_NAMES)}); the fifth (${t4}) taken with OK sets ${MODE} = ${s.lab.get(MODE)} (want 4)`);
+    // (alike false: two images, one per card, whose bytes the caller checks)
+    const two = (mode, before, alike = true) => {
+      const seen = [];
+      if (ON_LAB_MODEL) s.lab.observe(DOUBLE_SLOT_E143, () => seen.push(s.lab.lab_time()), 'obs-test-double');
+      shoot(s);
+      if (ON_LAB_MODEL) s.lab.hooks.delete(runtime(DOUBLE_SLOT_E143));
+      const [f0, f1] = st.files.slice(before);
+      const v0 = vol(cardB), v1 = vol(cardA), e0 = f0 && v0?.find(file(f0.number)), e1 = f1 && v1?.find(file(f1.number));
+      const d0 = e0 && v0.data(e0), d1 = e1 && v1.data(e1);
+      ok(st.files.length === before + 2 && f0.path.startsWith(`${names0.drive}:`) && f1.path.startsWith(`${String.fromCharCode(names0.drive.charCodeAt(0) + 1)}:`) && d0 && d1
+        && d0.length === f0.size && d1.length === f1.size && (!alike || (d0.length === d1.length && d0.every((b, i) => b === d1[i]))) && (!ON_LAB_MODEL || seen.length === 1),
+        `${alike ? 'Dual Same' : 'Dual Independent'} (${MODE} = ${mode}): S2's picture on both cards, ${f0?.path} and ${f1?.path}, ${d0?.length} and ${d1?.length} bytes read back independently${alike ? ', the same bytes' : ''}${ON_LAB_MODEL ? `; REC_FILE's double-slot record ran ${seen.length} time(s)` : ''}`);
+      return [f0, f1];
+    };
+    const n0 = [s.camapp.card_images(0), s.camapp.card_images(1)];
+    const [a, b] = two(4, 0);
+    // (the file layer numbers across the two drives, docs/hle-gaps/4.8.md 4.8.12: one number, the next after the larger)
+    ok(a?.number === Math.max(...n0) + 1 && b?.number === a?.number && s.camapp.card_images(0) === n0[0] + 1 && s.camapp.card_images(1) === n0[1] + 1,
+      `Dual Same: one DCF number on both cards (${a?.number} and ${b?.number}, the cards holding ${n0[0]} and ${n0[1]} pictures), both cards' DCF databases count it: ${s.camapp.card_images(0)}, ${s.camapp.card_images(1)}`);
+    const t5 = choose(s, 5);
+    ok(t5 === SAVE_NAMES[5] && s.lab.get(MODE) === 5, `the sixth (${t5}) sets ${MODE} = ${s.lab.get(MODE)} (want 5)`);
+    two(5, 2);
+    // Dual Independent with the arrow up (docs/hle-gaps/4.8.md 4.8.20): TAKE's shot record fill writes the second slot's
+    // image settings natively; with the two slots' settings alike (the store's defaults) REC_IMAGE makes one image and
+    // REC_FILE's double-slot record writes it on both cards, as Dual Same. On E143 and E146 (the second slot's settings
+    // at the offsets src/fw/facts.mjs dualSlot reads; docs/hle-gaps/4.8.md 4.8.28 for E146)
+    const indep = MODEL === 'E143' || MODEL === 'E146';
+    if (indep) {
+      s.set(MODE, 3); idle(s, 300);
+      two(3, 4);
+      const ds = st.rec?.dual_settings ?? null;
+      ok(ds && ds.one.join() === ds.two.join(), `Dual Independent (${MODE} = 3): the shot record's first- and second-slot image settings ${J(ds)}, alike`);
+      // the slots' settings different (docs/hle-gaps/4.8.md 4.8.24): the second slot's quality SQ2 through the store's
+      // group setter (MODE_QUALITY_SLOT2 and MODE_RAW_SLOT2 the record (0, 0)), the first slot's left HQ: TAKE's fill
+      // writes the second slot's quality, size and compression, REC_IMAGE makes the image twice (SlotNo 0, then 1
+      // into BuffAddrDoubleSlot) and REC_FILE's double-slot record writes each on its own card under one DCF number.
+      // Read back independently: the encoder's stream (the lab's, S-JPEGENC) the same on both, the header the
+      // firmware's own for each slot, its maker notes' AspectFrame and CompressionFactor the slot's (X)
+      const set = s.set_group(QUALITY_SLOT2, [SQ2, 0]).set;
+      idle(s, 300);
+      const [g0, g1] = two(3, 6, false);
+      const d2 = st.rec?.dual_settings ?? null, enc = st.rec?.images?.at(-1)?.encodes ?? [];
+      ok(set.read_back === SQ2_VALUE && d2 && d2.two[0] === SQ2 && d2.one.join() === ds?.one.join() && d2.one.join() !== d2.two.join() && J(d2.types) === '[0,0]',
+        `Dual Independent, the second slot's quality set to SQ2 (${J(set)}): the shot record's first-slot settings ${J(d2?.one)} (as before), the second slot's ${J(d2?.two)}, both JPEG (${J(d2?.types)})`);
+      ok(enc.length === 2 && J(enc.map((e) => e.slot)) === '[0,1]' && enc[0].addr !== enc[1].addr,
+        `Dual Independent with the settings different: REC_IMAGE made the image twice, SlotNo ${J(enc.map((e) => e.slot))}, into two buffers: ${J(enc)}`);
+      const rd = (card, f) => { const v = vol(card), e = f && v?.find(file(f.number)); return e ? v.data(e) : null; };
+      const b0 = rd(cardB, g0), b1 = rd(cardA, g1), H = g0?.header ?? 0;
+      const m0 = b0 && olympusNote(b0), m1 = b1 && olympusNote(b1);
+      const same = b0 && b1 && b0.length === b1.length && b0.subarray(H).every((v, i) => v === b1[H + i]);
+      ok(b0?.length === g0?.size && b1?.length === g1?.size && g0?.number === g1?.number && same && !b0.every((v, i) => v === b1[i]),
+        `Dual Independent with the settings different: ${g0?.path} (${b0?.length} bytes) and ${g1?.path} (${b1?.length} bytes) read back independently, one DCF number (${g0?.number}, ${g1?.number}), the encoder's stream past the ${H}-byte header the same, the headers different`);
+      ok(J(m0?.frame) === J(SLOT_FRAMES[0]) && J(m1?.frame) === J(SLOT_FRAMES[1]) && J(m0?.compression) === J(SLOT_COMPRESSION[0]) && J(m1?.compression) === J(SLOT_COMPRESSION[1]),
+        `Dual Independent with the settings different: each card's maker notes hold its slot's size and compression: AspectFrame ${J(m0?.frame)} and ${J(m1?.frame)} (want ${J(SLOT_FRAMES)}), CompressionFactor ${J(m0?.compression)} and ${J(m1?.compression)} (want ${J(SLOT_COMPRESSION)})`);
+      notes.push(`Dual Independent with the settings different: ${g0?.path} and ${g1?.path}, ${b0?.length} bytes each; maker notes ${J(m0)} and ${J(m1)}`);
+      s.set_group(QUALITY_SLOT2, [HQ, 0]); idle(s, 300);
+    }
+    // the arrow up with the second card out: the record controller names the first card alone (Media 0, Media2 none)
+    pl.run_input({ type: 'card', action: 'remove', slot: 2 });
+    idle(s, 1000);
+    const k1 = s.camapp.card_images(0), wA = cardA.writes;
+    shoot(s);
+    const nf = indep ? 9 : 5, f = st.files[nf - 1], e = f && vol(cardB)?.find(file(f.number));
+    ok(st.files.length === nf && f.path.startsWith(`${names0.drive}:`) && e?.size === f.size && s.camapp.card_images(0) === k1 + 1 && cardA.writes === wA && vol(cardA) && !has(cardA, f.number),
+      `Dual Same with the arrow up, the second card out: S2's picture ${f?.path} on the first card alone (${e?.size} bytes; ${cardA.writes - wA} sectors written on the second), its count ${s.camapp.card_images(0)}`);
+    s.set(MODE, 4); idle(s, 300);
+    shoot(s); shoot(s);
+    ok(s.lab.get(MODE) === 4 && st.files.length === nf && s.camapp.card_images(0) === k1 + 1, `Dual Same with the arrow down and one card: two S2, no file (docs/hle-gaps/4.3.md 4.3.124): ${J(st.files.slice(nf).map((f) => f.path))}`);
+  } catch (e) { bad.push(`the save settings: ${e.message.slice(0, 500)}`); }
+  try { pl?.close_session(); } catch { /* closed */ }
+  cardA.insert();
+
+  // ---- Auto Switch (docs/hle-gaps/4.8.md 4.8.14), with the first card full: a 3 GiB card the firmware formats, then
+  // filled by the host's writer (src/lab/cardfs.mjs fill: one file over every free cluster, read back consistent),
+  // in slot 1, the second card in slot 2. The setting from the menu; the application's own error factor of slot 1 is
+  // set (E143), and at S2 its setRecordMedia moves the save slot (1130) to slot 2, where the picture goes, the full
+  // card untouched
+  try {
+    const cardF = new SdCard({ sectors: cardSectors(3) });
+    pl = player(cardF);
+    idle(pl.session, 1500);
+    pl.close_session();
+    for (const c of [cardF, cardB]) { c.state = 'idle'; c.selected = false; c.bus4 = false; }
+    const { openCardFs, cardDevice } = await import('../src/lab/cardfs.mjs');
+    const filled = openCardFs(cardDevice(cardF)).fill('FILL.BIN'), v = vol(cardF), problems = v?.check?.() ?? null;
+    ok(v?.find('FILL.BIN')?.size === filled.size && v.freeClusters() === 0 && Array.isArray(problems) && problems.length === 0,
+      `a full card: ${filled.clusters} clusters of FILL.BIN (${filled.size} bytes), read back with ${v?.freeClusters()} free and consistent (${J(problems)})`);
+    pl = player(cardF, cardB);
+    const s = pl.session, st = s.storage, seen = [];
+    idle(s, 1500);
+    const title = choose(s, 1), before = s.lab.get(SAVE), armed = s.lab.get(AUTO_ON), factor = ON_LAB_MODEL ? [0, 1].map((i) => s.lab.sim.u32(SLOT_FACTOR_E143 + 4 * i) >>> 0) : null;
+    if (ON_LAB_MODEL) s.lab.observe(AUTO_SWITCH_E143, () => seen.push(s.lab.lab_time()), 'obs-test-auto');
+    const writes = cardF.writes, k2 = s.camapp.card_images(1);
+    shoot(s);
+    if (ON_LAB_MODEL) s.lab.hooks.delete(runtime(AUTO_SWITCH_E143));
+    const f = st.files[0], e = f && vol(cardB)?.find(file(f.number));
+    ok(title === SAVE_NAMES[1] && s.lab.get(MODE) === 1 && armed === 1 && before === 0 && (!ON_LAB_MODEL || (factor[0] !== 0 && factor[1] === 0)),
+      `Auto Switch from the menu (${title}): ${MODE} = ${s.lab.get(MODE)}, ${AUTO_ON} = ${armed}, the save slot at slot ${before + 1}${ON_LAB_MODEL ? `, the application's error factors of the slots ${J(factor)}` : ''}`);
+    // (the switch sets the save slot and 1132 to the other slot and 1134 to 0, 0x5107dd31..0x5107dd4b, D)
+    ok(s.lab.get(SAVE) === 1 && s.lab.get(AUTO_ON) === 0 && st.files.length === 1 && f.path.startsWith(`${String.fromCharCode(names.drive.charCodeAt(0) + 1)}:`) && e?.size === f.size && s.camapp.card_images(1) === k2 + 1
+      && cardF.writes === writes && !has(cardF, f.number) && (!ON_LAB_MODEL || seen.length > 0),
+      `Auto Switch, the first card full: the application moves the save slot to slot ${s.lab.get(SAVE) + 1} (${AUTO_ON} now ${s.lab.get(AUTO_ON)})${ON_LAB_MODEL ? ` (validateAutoCardSwitch ran ${seen.length} time(s))` : ''}, S2's picture ${f?.path} on the second card (${e?.size} bytes), the full card not written (${cardF.writes - writes} sectors)`);
+  } catch (e) { bad.push(`Auto Switch: ${e.message.slice(0, 500)}`); }
+  try { pl?.close_session(); } catch { /* closed */ }
+
   // ---- a new blank card put into the empty second slot while the camera runs; the Player keeps it for its next
-  // session
+  // session. Under camapp 1, as player() above: S-MEDIA takes the second slot's change there, where under control
+  // camapp 3 (E143's default since 2026-12-03) the firmware's media manager does (checked below)
   try {
     for (const c of [cardB]) { c.state = 'idle'; c.selected = false; c.bus4 = false; }
-    pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true }, { ...env(), card: holder(cardB) });
+    pl = new Player({ ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, camapp: '1' }, { ...env(), card: holder(cardB) });
     pl.open_session();
     let s = pl.session;
     idle(s, 1500);
@@ -1441,12 +1882,13 @@ export async function storageSlots() {
     shoot(s);
     press(s, 'menu');
     for (const k of ['ok', 'down', 'ok', 'up', 'ok', 'up', 'ok']) press(s, k);
-    const media = s.camapp.media;
+    const media = s.camapp.media, records = s.camapp.images.length;
     for (let i = 0; i < 200 && media.formats === 0; i++) idle(s, 50);
     idle(s, 1000);
     const y = state(s), v = vol(c2);
     ok(media.formats === 1 && mounted(y, 1) && mounted(y, 0) && v && v.label.trim() !== '' && v.list().length === 0 && has(cardB, 1) && c2.writes > 0,
       `Card Formatting, the second card: formatted by the firmware's own request (media 1), '${v?.label.trim()}' ${v?.type} with an empty root, mounted; the first card keeps its picture: ${show(y)}`);
+    ok(records > 0 && s.camapp.images.length === records && s.camapp.images.every((im) => im.drive === 0), `Card Formatting, the second card: the lab's records of the first card's pictures stay (${s.camapp.images.length} of ${records})`);
     press(s, 'menu');
     pl.close_session();
     for (const c of [cardB, c2]) { c.state = 'idle'; c.selected = false; c.bus4 = false; }
@@ -1486,12 +1928,12 @@ export async function storageSlots() {
         ok(mounted(x, 0) && mounted(x, 1) && x.flags.join() === '1,1' && x.ports[1] > 0 && x.mount.join() === '8,8' && same.pixels === 0,
           `camapp 3, two cards: the media manager mounts the second card itself (${x.ports[1]} commands on its port), both flags 1; its menu is camapp 1's with two cards (${same.pixels} pixels differ): ${show(x)}`);
         // the second card out and in: the manager's own unmount and mount, with the sequence in its standby (101) and
-        // the save slot at slot 1. The removal of the card the save slot names stops under camapp 3, at the sequence
-        // parts' read of module 9's state (0x50c8a335, outside S-TAKEOVER's list), as the first slot's does
-        // (docs/hle-gaps.md 4.8.12, open). Before S2, not after it: the sequence parts hand a card switch's change on
+        // the save slot at slot 1. (The removal of the card the save slot names stopped under camapp 3 until the sequence
+        // parts' read of module 9's state, 0x50c8a335, joined CMP_MODULE9_READERS, docs/hle-gaps/4.3a.md 4.3.10; the
+        // first slot's is test_nocard.mjs's.) Before S2, not after it: the sequence parts hand a card switch's change on
         // to the manager only in the phases 101, 102 and 103 (0x50c93ac7's test at 0x50c93b82..0x50c93ba7, D); in
         // 106, where S-TAKERDY's unanswered take-picture request leaves the sequence after S2, the phase's own case
-        // (vt +5024, 0x50cc00d4) takes it and the manager neither unmounts nor mounts the card (X, docs/hle-gaps.md
+        // (vt +5024, 0x50cc00d4) takes it and the manager neither unmounts nor mounts the card (X, docs/hle-gaps/4.1.md
         // 4.1.12)
         pl.run_input({ type: 'card', action: 'remove', slot: 2 });
         idle(s, 1500);
@@ -1515,10 +1957,13 @@ export async function storageSlots() {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const u = storageUnits();
-  console.log(`card, FAT and exFAT reader units: ${u.checks - u.bad.length}/${u.checks}`);
-  u.bad.forEach((x) => console.log('  ', x));
-  let n = u.bad.length;
+  let n = 0;
+  if (!['--session', '--hls', '--slot2', '--sdxc'].some((x) => process.argv.includes(x))) {
+    const u = storageUnits();
+    console.log(`card, FAT and exFAT reader units: ${u.checks - u.bad.length}/${u.checks}`);
+    u.bad.forEach((x) => console.log('  ', x));
+    n = u.bad.length;
+  }
   if (process.argv.includes('--session')) {
     const s = await storageSession();
     console.log(`card and file system in play: ${s.checks - s.bad.length}/${s.checks}`);
@@ -1535,6 +1980,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (process.argv.includes('--slot2')) {
     const x = await storageSlots();
     console.log(`the second card slot in play: ${x.checks - x.bad.length}/${x.checks}`);
+    x.notes.forEach((t) => console.log('   note:', t));
     x.bad.forEach((t) => console.log('  ', t));
     n += x.bad.length;
   }

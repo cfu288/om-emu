@@ -1,5 +1,5 @@
-// A patch overlay in the lab (env.patchRanges: the bytes of the main code block a patch overlay changed, sorted
-// [offset, length] ranges, src/fw/patch.mjs applyPatches' changed). Ports, facts and the lab's hooks were written
+// A patch overlay in the lab (env.patchRanges: the bytes of the run-time image a patch overlay changed, sorted
+// [offset, length] ranges, src/fw/expand.mjs overlayImage's changed). Ports, facts and the lab's hooks were written
 // against the stock block, so the lab checks where they meet the patched bytes. "On patched bytes" is said of an
 // address whose instruction (its length from the opcode, src/core/cpu.mjs insnLength; an opcode a patch changed is
 // itself a changed byte) overlaps a changed byte, for a code address (a hook's pc, a task's entry, an address in the
@@ -13,25 +13,64 @@
 //                    a task the patch made (no stock task's code is there), run natively and listed
 //   patchAudit       after the bring-up (src/lab/player.mjs, host/navcli.mjs): the lab hooks installed then on patched
 //                    bytes (each would stop the session when reached; pass-through observers are left out), and the
-//                    model's ported addresses and facts (src/fw/ports.mjs PORTS and FACTS) on patched bytes: the lab
-//                    calls or reads the patched bytes there, which is reported, not refused. E143 has no such table
-//                    (its addresses are src/lab's own literals): ported is null there
+//                    addresses the lab names (src/fw/model.mjs seenAddresses: those the port moved and those it left at
+//                    E143's value, but none it found no place for) and the model's facts (src/fw/ports.mjs FACTS) on
+//                    patched bytes: the lab calls or reads the patched bytes there, which is reported, not refused. The
+//                    port reads src/'s comments too, so an address only a comment names is listed as well. On E143
+//                    (since 2026-12-24; ported was null) the same addresses as they are, and the E143 values of
+//                    src/fw/facts-const.mjs, under the constant's name
 //   unloadedRuns     the changed bytes that lie where the boot does not load (S-STALERAM's gaps, src/lab/sim.mjs
 //                    loadedRanges): on the camera they never reach DRAM; and, a class of their own, those where it is
 //                    not shown to load (bootLoads' unshown, ?): no copy the lab reads puts them in DRAM. Code there
 //                    stops the session when it runs; data there reads the fill, which nothing reports (reads of a gap
 //                    are not watched), so the hosts report these at the start, before anything runs (startUnloaded),
 //                    and the audit carries them
+//   sec_ready        with --sec-ready (env.secReady, src/lab/secready.mjs): the static section-order pass, which the
+//                    hosts run at the start against the stock image (startSecReady; env.secReady.static), and the
+//                    run-time watch's records (the Simulator's secReady), live: the patched instructions that ran in
+//                    a section whose stage bit was clear; as secReadyReport's {static, watched, findings by class}
 import { insnLength } from '../core/cpu.mjs';
 import { FirmwareError, ValueError } from './errors.mjs';
-import { IMAGE_BASE, MODEL, ON_LAB_MODEL } from '../fw/model.mjs';
-import { PORTS, FACTS } from '../fw/ports.mjs';
-import { loadedRanges } from './sim.mjs';
+import { IMAGE_BASE, IMAGE_END, MODEL, ON_LAB_MODEL, fact, placeOf, seenAddresses } from '../fw/model.mjs';
+import { FACTS } from '../fw/ports.mjs';
+import * as NAMED from '../fw/facts-const.mjs';
+import { SECTIONS_E143, SECTION_TIERS_E143, BOOT_E143 } from '../fw/facts-const.mjs';
+import { bootLoads } from '../fw/sections.mjs';
+import { SecReadyAudit, secLayout, secOrder, secReadyLine, secReadyReport } from './secready.mjs';
+import { hex8 } from '../util/hex.mjs';
+
+// The build's section loader (fact 'sections', src/fw/facts.mjs sectionLoader), or null where its rule reads none
+export const sectionsFact = () => fact('sections', SECTIONS_E143) ?? null;
+// The loaded-ranges mode (S-STALERAM): env.loaded 'on', 'off' or 'auto' (absent: auto, on for patched firmware,
+// env.patch, the overlay summary --patch and --main both give, on a body whose section loader the rule reads (E143,
+// E146, E147; since 2026-12-23 E125, E130, E133, E137, E140 and E142, since 2026-12-24 E139, E144, E148, E134, E145,
+// E129 and E132 too: all but the E118 family), else off). Returns null when off, else what the boot loads of env.rom
+// (src/fw/sections.mjs bootLoads: read from the image in use, a patched end word's value included). 'on' on a body
+// without the rule throws.
+export function loadedRanges(env) {
+  const mode = env.loaded ?? 'auto';
+  if (!['on', 'off', 'auto'].includes(mode)) throw new ValueError(`loaded ${mode}: on, off or auto`);
+  const f = sectionsFact(), known = f !== null;
+  if (mode === 'off' || (mode === 'auto' && (!env.patch || !known))) return null;
+  if (!known) throw new ValueError(`--loaded on: this build holds no section loader the rule reads (src/fw/facts.mjs sectionLoader), so what its boot loads is not known`);
+  return bootLoads(env.rom, IMAGE_BASE, f, IMAGE_END);
+}
+
+// The --sec-ready watch for an env (src/lab/secready.mjs SecReadyAudit): the overlay's changed bytes in the sections
+// read from env.rom; refused (ValueError) without an overlay, on a body whose section loader or stage word the lab does
+// not read (E118, E120 and E122), and on one whose start tasks' order is not (fact section_tiers)
+export function secReadyWatch(env) {
+  if (!env.patchRanges) throw new ValueError('--sec-ready: no patch overlay (--patch or --main) to watch');
+  const f = sectionsFact(), stage = f === null ? null : fact('boot', BOOT_E143)?.stage ?? null;
+  if (f === null || stage === null) throw new ValueError('--sec-ready: this build holds no section loader and stage word the lab reads (src/fw/facts.mjs sectionLoader, bootState)');
+  const tiers = fact('section_tiers', SECTION_TIERS_E143) ?? null;
+  if (tiers === null) throw new ValueError(`--sec-ready: the order ${MODEL}'s start tasks wait for its sections in is not read (src/fw/facts.mjs sectionOrder)`);
+  return new SecReadyAudit(secLayout(env.rom, IMAGE_BASE, f, stage, tiers), env.patchRanges);
+}
 
 export class PatchHooked extends FirmwareError {}
 
 const CODE = 0x50000000;
-const hex8 = (v) => '0x' + (v >>> 0).toString(16).padStart(8, '0');
 
 // The changed ranges of one overlay over an image (the run-time image whose offset 0 is the main block's byte 0, base
 // its run-time address)
@@ -82,7 +121,7 @@ export function auditTables(ranges, { hooks, ports, facts, len }) {
     hooked.add(pc - base + CODE >>> 0);
     out.hooks.push({ at: hex8(pc - base + CODE), name });
   }
-  out.hooks.sort((a, b) => (a.at < b.at ? -1 : 1));
+  out.hooks.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   // an address on patched bytes: in the disassembly notation the instruction there, at run time the width bytes from it
   const on = (v, width = 1) => {
     v >>>= 0;
@@ -100,7 +139,7 @@ export function auditTables(ranges, { hooks, ports, facts, len }) {
 // The facts known to name a 32-bit word, by path: their whole word is checked (a patch may change its bytes +1..+3
 // alone, as caduceus-om3's raise of an end word does, their report). sections.ends: the section loader's end words,
 // which src/fw/sections.mjs bootLoads reads as u32. Any other fact is checked at its first byte
-const WORD_FACTS = /^sections\.ends\[\d+\]$/;
+const WORD_FACTS = /^(?:sections|SECTIONS_E143)\.ends\[\d+\]$/;
 
 // [[path, value, width]] of every number in a FACTS entry (width 4 for WORD_FACTS, else 1)
 export function factLeaves(x, path = '', out = []) {
@@ -110,33 +149,55 @@ export function factLeaves(x, path = '', out = []) {
   return out;
 }
 
+// The tables patchAudit checks on this body, for auditTables: {ports: {address here: [the E143 addresses the lab names
+// it by]}, facts: factLeaves' of the model's facts, on E143 of the named constants (src/fw/facts-const.mjs)}
+export function auditedAddresses() {
+  const ports = {};
+  for (const from of seenAddresses()) {
+    const { to } = placeOf(from);
+    if (to !== null) (ports[to] ??= []).push(from);
+  }
+  return { ports, facts: factLeaves(ON_LAB_MODEL ? { ...NAMED } : FACTS[MODEL] ?? {}) };
+}
+
 // After the bring-up: the audit of lab's hooks and of this model's ports and facts against the overlay of its HLE
 // (src/lab/hle.mjs patch), or null without one
 export function patchAudit(lab) {
   const ranges = lab.patch;
   if (!ranges) return null;
-  let ports = null, facts = null;
-  if (!ON_LAB_MODEL) {
-    ports = {};
-    for (const [from, to] of Object.entries(PORTS[MODEL] ?? {})) if (to !== null) (ports[to >>> 0] ??= []).push(Number(from));
-    facts = factLeaves(FACTS[MODEL] ?? {});
-  }
+  const { ports, facts } = auditedAddresses();
   const hooks = [...lab.hooks].map(([pc, [, name, pass]]) => [pc, name, pass === true]);
   const a = auditTables(ranges, { hooks, ports, facts, len: lab.image.length });
-  return { ...a, unloaded: unloadedRuns(ranges.ranges, lab.sim?.loads ?? null, ranges.base) };
+  const w = lab.sim?.secReady ?? null;
+  return { ...a, unloaded: unloadedRuns(ranges.ranges, lab.sim?.loads ?? null, ranges.base),
+    ...(w ? { sec_ready: secReadyReport(lab.env?.secReady?.static ?? null, w.findings) } : {}) };
 }
 
-// The pieces of the changed ranges (changed: sorted [offset, length] of the main block) that lie in the gaps of loads
+// --sec-ready at a host's start (host/navcli.mjs, host/labworker.mjs, host/session.mjs): the static section-order pass
+// (src/lab/secready.mjs secOrder) of an overlay (checks/lib/env.mjs patchedFirmware's {rom, changed}) against the
+// stock run-time image, as the lab's env.secReady ({static}); refused (ValueError) as the watch is (secReadyWatch)
+export function startSecReady(fw, stock) {
+  if (!fw) throw new ValueError('--sec-ready: no patch overlay (--patch or --main) to watch');
+  const w = secReadyWatch({ rom: fw.rom, patchRanges: fw.changed });
+  return { static: secOrder(fw.rom, stock, w.layout, fw.changed) };
+}
+
+// The pieces of the changed ranges (changed: sorted [offset, length] of the run-time image) that lie in the gaps of loads
 // or in its unshown ranges (src/lab/sim.mjs loadedRanges' result; null, the loaded-ranges mode off: null, nothing
 // checked), base the block's run-time address: [{at, len, n, end, word}] for a gap's piece, its run-time address and
 // length, its section, that section's loaded end and the end word that holds it; [{at, len, unshown, lo, hi, copy}]
 // for a piece not shown loaded, unshown the range's kind (bootLoads: 'head', 'stored'), lo and hi the range, copy the
-// site of the head copy whose end bounds it (or null). Gaps' pieces first, each class in address order.
+// site of the head copy whose end bounds it (or null). Gaps' pieces first, each class in address order. A changed byte
+// the reset head copies to RAM elsewhere (loads.out: the flash-copy family's .data) is loaded, at the copy's address:
+// both the source and the copy are left out.
 export function unloadedRuns(changed, loads, base = IMAGE_BASE) {
   if (!loads) return null;
   const out = [], not = [];
-  for (const [off, len] of changed) {
-    const lo = (base >>> 0) + off, hi = lo + len;
+  let pieces = changed.map(([off, len]) => [(base >>> 0) + off, (base >>> 0) + off + len]);
+  for (const c of loads.out ?? []) {
+    for (const [from, to] of [[c.lo, c.hi], [c.dst, c.dst + c.hi - c.lo]]) pieces = pieces.flatMap(([lo, hi]) => [[lo, Math.min(hi, from)], [Math.max(lo, to), hi]].filter(([a, b]) => a < b));
+  }
+  for (const [lo, hi] of pieces) {
     for (const g of loads.gaps) {
       const a = Math.max(lo, g.lo), b = Math.min(hi, g.hi);
       if (a < b) out.push({ at: hex8(a), len: b - a, n: g.n, end: hex8(g.end), word: hex8(g.word) });
@@ -178,9 +239,10 @@ export function unloadedLine(u) {
 // The audit as one line (host/navcli.mjs; the play status carries the object)
 export function auditLine(a, tasks = []) {
   const hooks = a.hooks.length ? `${a.hooks.length} lab hook(s) on patched bytes, each stopping the session when reached: ${a.hooks.map((h) => `${h.name} ${h.at}`).join(', ')}` : 'no lab hook on patched bytes';
-  const ported = a.ported === null ? 'ports and facts not audited (E143: the lab\'s own build)'
+  const ported = a.ported === null ? 'ports and facts not audited'
     : a.ported.length ? `${a.ported.length} ported address(es) or fact(s) on patched bytes, which the lab calls or reads as patched: ${a.ported.map((p) => p.fact ? `${p.at} (fact ${p.fact})` : `${p.at} (E143 ${p.e143.join(', ')})`).join(', ')}`
       : 'no ported address or fact on patched bytes';
   const unloaded = a.unloaded === undefined ? '' : `; ${unloadedLine(a.unloaded)}`;
-  return `${hooks}; ${ported}${unloaded}${tasks.length ? `; H-PATCHTASK: ${tasks.join(', ')}` : ''}`;
+  const sec = a.sec_ready ? `; ${secReadyLine(a.sec_ready)}` : '';
+  return `${hooks}; ${ported}${unloaded}${tasks.length ? `; H-PATCHTASK: ${tasks.join(', ')}` : ''}${sec}`;
 }

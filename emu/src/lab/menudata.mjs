@@ -5,37 +5,41 @@
 // play runtime and (injected, injected) refs/menuref.mjs use the same module.
 // Dicts keyed by an int are Maps; the resource block is an argument, not a file this module reads
 // (Strings, image_info, blob_read).
-import { A, IMAGE_BASE, refuseUnmapped } from '../fw/model.mjs';
+import { A, IMAGE_BASE, fact, refuseUnmapped } from '../fw/model.mjs';
 import { ValueError, KeyError, AssertionError } from './errors.mjs';
 import * as R from './resources.mjs';
+import { hex8 as h8 } from '../util/hex.mjs';
 
 export const RT = IMAGE_BASE, DIS = 0x50000000;
-export const TAB_COUNT = 8, TAB_IDS = A(0x61527174), TAB_TABLE = A(0x6152722C);
-export const GROUP_LIST = A(0x6152D6B8), CUSTOM_VALUE = A(0x6152D6C0), ROW_ORDER = A(0x614DA31C), MODE_ALIAS = A(0x60373F64);
-export const ALIAS_HANDLER = A(0x511BF0A6), NO_ALIAS = 3200, NULL_DESC = A(0x615273E4), SETUP_TAB = 6;
-export const TYPE_IMAGE_FIELD = new Set([3, 12, 8, 7]), TYPE_STRING_FIELD = new Set([4, 1, 2, 10, 11, 9]);
-export const TYPE_LITERAL = new Set([1, 2, 7, 8, 5, 6, 10, 11, 9]);
-export const TYPE_RENDER_TYPES = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);     // the descriptor types render handles
-export const STYLE_TABLE = A(0x61587FD0), THEME_TABLE = A(0x61587F58), THEME_ROWBG = A(0x603751C8), TAB_THEME = A(0x613A0CA8);
+const TAB_COUNT = 8, TAB_IDS = A(0x61527174), TAB_TABLE = A(0x6152722C);
+const GROUP_LIST = A(0x6152D6B8), CUSTOM_VALUE = A(0x6152D6C0), ROW_ORDER = A(0x614DA31C), MODE_ALIAS = A(0x60373F64);
+export const ALIAS_HANDLER = A(0x511BF0A6), NO_ALIAS = 3200;
+const NULL_DESC = A(0x615273E4);
+export const SETUP_TAB = 6;
+const TYPE_IMAGE_FIELD = new Set([3, 12, 8, 7]), TYPE_STRING_FIELD = new Set([4, 1, 2, 10, 11, 9]);
+const TYPE_LITERAL = new Set([1, 2, 7, 8, 5, 6, 10, 11, 9]);
+const TYPE_RENDER_TYPES = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);     // the descriptor types render handles
+const STYLE_TABLE = A(0x61587FD0), THEME_TABLE = A(0x61587F58), THEME_ROWBG = A(0x603751C8), TAB_THEME = A(0x613A0CA8);
 export const LUT_TABLE = A(0x6147F318);
-export const PANEL_SWITCH = A(0x613382DC), CREATOR_HASH = A(0x613372DC), MENU_PANEL = 329;
-export const PANEL329_CHILDREN = A(0x6036BB44), PANEL329_CHILD_COUNT = 150, VAR226_SIZE = 2428, IMAGE_TABLE_SLOT = A(0x60370AF8);
+const PANEL_SWITCH = A(0x613382DC), CREATOR_HASH = A(0x613372DC);
+export const MENU_PANEL = 329;
+const PANEL329_CHILDREN = A(0x6036BB44), PANEL329_CHILD_COUNT = 150, VAR226_SIZE = 2428, IMAGE_TABLE_SLOT = A(0x60370AF8);
 
-const h8 = (v) => '0x' + (v >>> 0).toString(16).padStart(8, '0');
 const range = (a, b) => Array.from({ length: Math.max(0, b - a) }, (_, i) => a + i);
 const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 export class Image {
   constructor(d) { this.d = d; }
-  off(a) {
+  // The image offset of the n bytes at a, all of which must lie in the image.
+  off(a, n = 1) {
     const o = a - RT;
-    if (!(o >= 0 && o < this.d.length)) throw new ValueError(`address ${h8(a)} outside the image`);
+    if (!(o >= 0 && o + n <= this.d.length)) throw new ValueError(`address ${h8(a)} outside the image`);
     return o;
   }
   u8(a) { return this.d[this.off(a)]; }
-  u16(a) { const o = this.off(a); return this.d[o] | this.d[o + 1] << 8; }
+  u16(a) { const o = this.off(a, 2); return this.d[o] | this.d[o + 1] << 8; }
   s16(a) { const v = this.u16(a); return v & 0x8000 ? v - 0x10000 : v; }
-  u32(a) { const o = this.off(a), d = this.d; return (d[o] | d[o + 1] << 8 | d[o + 2] << 16 | d[o + 3] << 24) >>> 0; }
+  u32(a) { const o = this.off(a, 4), d = this.d; return (d[o] | d[o + 1] << 8 | d[o + 2] << 16 | d[o + 3] << 24) >>> 0; }
   isptr(v) { return RT <= v && v < RT + this.d.length; }
   cstr(a) {
     const o = this.off(a), z = this.d.indexOf(0, o);
@@ -65,7 +69,7 @@ export function descriptor(img, a) {
   return { type: t, id: i, literal: lit };
 }
 // n x 12-byte {u32 key, descriptor}.
-export function keyed_list(img, a, n) {
+function keyed_list(img, a, n) {
   return range(0, n).map((k) => ({ key: img.u32(a + 12 * k), ...descriptor(img, a + 12 * k + 4) }));
 }
 const GROUPS = new WeakMap();
@@ -88,7 +92,7 @@ export function groups(img) {
   return out;
 }
 // 28-byte page record {n, label list, help list, n2, value lists, n3, value lists (2nd layer)}.
-export function page_record(img, a) {
+function page_record(img, a) {
   const [n, labels, helps, n2, vals, n3, vals2] = range(0, 7).map((i) => img.u32(a + 4 * i));
   const lab = keyed_list(img, labels, n), hlp = keyed_list(img, helps, n);
   const vl = new Map();
@@ -116,16 +120,23 @@ export function tabs(img) {
   TABS.set(img.d, out);
   return out;
 }
+// The lengths of the two tables below, as their look-up loops bound them (src/fw/facts-ui.mjs menuTables): 36 handlers
+// and 14 aliases on E143, more on the later ListMenu bodies.
+const custom_count = () => fact('menu.custom_values', { count: 36 }).count, alias_count = () => fact('menu.mode_alias', { count: 14 }).count;
 // menu mode -> handler (disassembly address).
 export function custom_value_handlers(img) {
   const out = new Map();
-  for (let i = 0; i < 36; i++) out.set(img.u16(CUSTOM_VALUE + 8 * i), dis(img.u32(CUSTOM_VALUE + 8 * i + 4)));
+  for (let i = 0, n = custom_count(); i < n; i++) {
+    const p = img.u32(CUSTOM_VALUE + 8 * i + 4);
+    if (!img.isptr(p)) throw new ValueError(`custom-value table ${h8(CUSTOM_VALUE)}: entry ${i}'s handler ${h8(p)} is outside the image`);
+    out.set(img.u16(CUSTOM_VALUE + 8 * i), dis(p));
+  }
   return out;
 }
-// Menu mode -> store mode for handler 0x511bf0a6 (14 entries).
+// Menu mode -> store mode for handler 0x511bf0a6.
 export function mode_alias(img) {
   const out = new Map();
-  for (let i = 0; i < 14; i++) out.set(img.u16(MODE_ALIAS + 4 * i), img.u16(MODE_ALIAS + 4 * i + 2));
+  for (let i = 0, n = alias_count(); i < n; i++) out.set(img.u16(MODE_ALIAS + 4 * i), img.u16(MODE_ALIAS + 4 * i + 2));
   return out;
 }
 export function tab_entry(img, tabId) {
@@ -154,7 +165,7 @@ export function store_reads(img, pageId) {
   return out;
 }
 // cursor kind -> Map sub-key -> mode ids in row order (0x51170afb).
-export function row_order(img) {
+function row_order(img) {
   const out = new Map();
   for (let a = ROW_ORDER; ; a += 8) {
     const k = img.u16(a), c = img.u16(a + 2), p = img.u32(a + 4);
@@ -254,7 +265,7 @@ export function lut(img, lutId) {
 }
 // The n bytes at p, read one at a time: the first byte outside the image raises ValueError, so a garbage
 // count n (a u32) raises instead of allocating n bytes first.
-export function bytes_at(img, p, n) {
+function bytes_at(img, p, n) {
   let o = 0;
   if (n > 0) {
     o = img.off(p);
@@ -265,9 +276,9 @@ export function bytes_at(img, p, n) {
 
 // ---- panel
 // Panel number -> [panel id, panel descriptor] from the case code.
-export function panel_case(img, n) {
+function panel_case(img, n) {
   const t = img.u32(PANEL_SWITCH + 4 * n);
-  const code = img.d.subarray(img.off(t), img.off(t) + 24);
+  const o = img.off(t, 24), code = img.d.subarray(o, o + 24);
   if (code[9] !== 0x2C || code[12] !== 0xFC || code[13] !== 0xDD) throw new ValueError(`panel ${n}: unexpected case code ${Array.from(code, (b) => b.toString(16).padStart(2, '0')).join('')}`);
   return [u16b(code, 10), u32b(code, 14)];
 }
@@ -278,7 +289,7 @@ export function widget(img, p) {
   const cls = img.u16(p), wid = img.u16(p + 2);
   const w = { desc: p, cls, id: wid, rects: rects(img, img.u32(p + 4)), h8: img.u32(p + 8), h12: img.u32(p + 12), h16: img.u16(p + 16) };
   if (cls === 0x8003 || cls === 0x8010) {
-    const o = img.off(p) + 24, st = img.d.subarray(o, o + 24);
+    const o = img.off(p, 48) + 24, st = img.d.subarray(o, o + 24);
     const s16b = (b, k) => { const v = u16b(b, k); return v & 0x8000 ? v - 0x10000 : v; };
     Object.assign(w, { text_id: img.u16(p + 20), font: img.u16(p + 48),
       style: { colour: u32b(st, 0), s4: u32b(st, 4), s8: u32b(st, 8), halign: st[12], valign: st[13],

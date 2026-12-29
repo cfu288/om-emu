@@ -7,14 +7,13 @@
 // with the committed header).
 import { A, IMAGE_BASE } from '../fw/model.mjs';
 import { BOARD } from '../fw/board.mjs';
+import { u32 } from '../util/bytes.mjs';
 
 // the tables' run-time addresses (body offset + IMAGE_BASE: 0x331da0 and 0x332d60 at E143), so a ported model's
 // copy of this module names its own (bin/port.mjs); the entry counts are the board's (a VSC without an output block
 // has no second table)
 const [NCHAN, NOUT] = BOARD.vsc.names ?? [0, 0];
 export const TABLES = { chan: [A(0x60352DC0) - IMAGE_BASE, NCHAN], out: NOUT ? [A(0x60353D80) - IMAGE_BASE, NOUT] : null };
-
-const u32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
 
 // [[register offset, name], ...] in table order; exactly `expected` entries with strictly increasing offsets.
 export function readTable(image, offset, expected) {
@@ -25,11 +24,12 @@ export function readTable(image, offset, expected) {
     if (out.length > expected || pointer < IMAGE_BASE || pointer - IMAGE_BASE >= image.length) throw new Error(`vsc regs: table 0x${offset.toString(16)}: no end after ${out.length} entries (entry 0x${pointer.toString(16)})`);
     const start = pointer - IMAGE_BASE;
     let end = start, name = '';
-    while (image[end] !== 0) {
+    while (end < image.length && image[end] !== 0) {
       // an ASCII decode: a byte past 0x7f is an error, never a Latin-1 character
       if (image[end] > 0x7f) throw new Error(`vsc regs: table 0x${offset.toString(16)} entry ${out.length}: name byte 0x${image[end].toString(16)} is not ASCII`);
       name += String.fromCharCode(image[end++]);
     }
+    if (end >= image.length) throw new Error(`vsc regs: table 0x${offset.toString(16)} entry ${out.length}: unterminated name`);
     if (!name.endsWith(':')) throw new Error(`vsc regs: table 0x${offset.toString(16)} entry ${out.length}: name ${JSON.stringify(name)} is not ":"-terminated`);
     out.push([4 * index, name.slice(0, -1).trim()]);
   }
@@ -42,11 +42,11 @@ export function readTable(image, offset, expected) {
 
 // A kind-3 VSC (the E118 family, src/fw/board.mjs) has no name table in its firmware: its register file is the board's
 // list of the offsets the family's code names, each called by the role its code shows (vsc.regs) or R<offset>
-// otherwise, and its latched copies (vsc.latch + offset, vsc.latched) <name>_VL
+// otherwise
 function boardTable(v) {
   const roles = new Map(Object.entries(v.regs).map(([name, off]) => [off, name]));
   const name = (off) => roles.get(off) ?? 'R' + off.toString(16).toUpperCase().padStart(3, '0');
-  return { chan: v.registers.map((off) => [off, name(off)]), latched: v.latched.map((off) => [v.latch + off, name(off) + '_VL']), out: [] };
+  return { chan: v.registers.map((off) => [off, name(off)]), out: [] };
 }
 
 const cache = new WeakMap();
@@ -58,4 +58,13 @@ export function vscTables(image) {
     cache.set(image, t);
   }
   return t;
+}
+// The firmware's own names as {chan, out}: Maps from a register's offset to its name. Empty for a kind-3 VSC: its
+// board's names are the lab's, for roles its code shows.
+const NO_NAMES = { chan: new Map(), out: new Map() }, maps = new WeakMap();
+export function vscNames(image) {
+  if (BOARD.vsc.kind === 3) return NO_NAMES;
+  let m = maps.get(image);
+  if (m === undefined) { const t = vscTables(image); maps.set(image, m = { chan: new Map(t.chan), out: new Map(t.out) }); }
+  return m;
 }

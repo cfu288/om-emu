@@ -3,7 +3,7 @@
 The image library's unit 7 on E143 (v1.9): what its driver writes, what its interrupt handler reads, which request
 kinds drive it, and what the lab's model (`emu/src/dev/imgpro.mjs`, S-IMGPRO) computes. Addresses are E143's, in the
 disassembly notation (body offset + `0x50000000`). Evidence tags: D (disassembly read), X (executed or measured in the
-lab), I (inference), ? (unknown). The round that read it: `docs/hle-gaps.md` 4.3.1 (2026-11-09).
+lab), I (inference), ? (unknown). The round that read it: `docs/hle-gaps/4.3a.md` 4.3.1 (2026-11-09).
 
 ## 1. Where it sits
 
@@ -13,12 +13,12 @@ lab), I (inference), ? (unknown). The round that read it: `docs/hle-gaps.md` 4.3
   (below) is the word at run-time `0x6065ff90` (D).
 - **Request kinds (D).** The request's kind is the byte at its +16; the dispatch `0x5046d814` calls the handler the
   table `0x6065a834` gives: kinds 13, 14, 16 and 17 go to `0x5046daa2`, kind 6 to `0x5046dc32` (the others to
-  `0x5046d994` and handlers of their own, not read). Each start below has one call site and the go two, all in these
-  two handlers (D: a scan of every `call` in the block). `0x5046daa2` allocates the request's id (`0x5048ba51`, the
-  bitmap `0xa32edfcc`, udf07 at `0x5048ba86`), calls the request's callback with phases 1 and 4, starts the kind (13
-  `0x5050a73c`, 14 `0x5050a797`, 16 `0x5050a7f2`, 17 `0x5050a85d`), calls phase 5, the go `0x5050a8ba` and phase 6,
-  and returns 0 (`0x9e01` when a phase refuses, `0x9e02` without an id). Kind 6's handler starts it with `0x5050a6dd`
-  and the same go (`0x5046dc62`, `0x5046dc89`).
+  `0x5046d994` and handlers of their own: `docs/hle-gaps/4.3.md` 4.3.121). Each start below has one call site and the go
+  two, all in these two handlers (D: a scan of every `call` in the block). `0x5046daa2` allocates the request's id
+  (`0x5048ba51`, the bitmap `0xa32edfcc`, udf07 at `0x5048ba86`), calls the request's callback with phases 1 and 4,
+  starts the kind (13 `0x5050a73c`, 14 `0x5050a797`, 16 `0x5050a7f2`, 17 `0x5050a85d`), calls phase 5, the go
+  `0x5050a8ba` and phase 6, and returns 0 (`0x9e01` when a phase refuses, `0x9e02` without an id). Kind 6's handler
+  starts it with `0x5050a6dd` and the same go (`0x5046dc62`, `0x5046dc89`).
 - **The issue and its wait (D, X).** A request is issued through `0x50493824` (59 call sites in the library); its
   wait `0x50493617` waits up to 1000 ms (`0x5049362a`: `0x5048e410(1000)`; the request's halfword +36 replaces the
   timeout when it is not 0, `0x50493635..3f`) and then runs the kind's end through `0x5046d7cb`. X: with no end
@@ -91,11 +91,13 @@ in a0 (`0x5050a71f`) and copies its parameter block into the rows above (`0x5050
   Cr << 24 for 3074 (`0x50490c89..a4`). The menu's fill (X) comes from api_tft's `0x504223a4` (call `0x504225c5`) with
   R = G = B = 11: the value `0x800b800b`, the through image's bank at bus `0x98d4d800`, 600 rows of 1800 bytes at a
   pitch of 11136.
-- **Kind 13, the copy (`0x5050af26`, D, not modelled).** `+0x108` = 3; by the request's byte +32: 0 a linear copy
-  (`+0x080` source, `+0x084` destination, `+0x380` = 0, `+0x390` = both low 7 bits, `+0x384` the count; under a
-  condition on the ends' low bits, `0x5050af85..afec`, not read in detail, split into two segments, the second kept in
-  the context `0xa32f12e0` and started by the handler), 1 a rectangle copy (`+0x380` = 1), 2 and 3 modes 2 and 3
-  with `+0x384..+0x38c`.
+- **Kind 13, the copy (`0x5050af26`, D; modes 0 and 1 modelled, section 5).** `+0x108` = 3; by the request's byte +32: 0
+  a linear copy (`+0x080` source, `+0x084` destination, `+0x380` = 0, `+0x390` = both low 7 bits, `+0x384` the count;
+  under a condition on the ends' low bits, `0x5050af85..afec`, not read in detail, split into two segments, the second
+  kept in the context `0xa32f12e0` and started by the handler), 1 a rectangle copy (`+0x380` = 1;
+  `0x5050b000..0x5050b0b3`: `+0x080` / `+0x084` the images' first rows >> 4, `+0x0b4` / `+0x0b8` their pitches >> 4,
+  `+0x390` their columns in bytes, `+0x394` the width in bytes | rows << 16), 2 and 3 modes 2 and 3 with
+  `+0x384..+0x38c`.
 - **Kind 16 (`0x5050b1b8`, D, not modelled).** `+0x108` = 3, `+0x080` = (+20) >> 4, `+0x380` = 8, `+0x384` = +28,
   `+0x390` = (+20) & 127, `+0x3ac` = +32; the start sets unit 7's record +40 to the request's +24, where the handler
   stores `+0x3b0`. What mode 8 computes is ?.
@@ -115,22 +117,37 @@ in a0 (`0x5050a71f`) and copies its parameter block into the rows above (`0x5050
 The register file above, with the behaviour the driver relies on: storage for the words the driver names as absolute
 operands, a bus error for any other address (kind 6's blocks among them), a width other than 4, an unaligned access and
 a debugger write; the status write 1 to clear; IRQ 300 high while status bit 0 and the enable are set; a run started by
-`+0x00c` then `+0x018` written 1 while the unit is powered up (`+0x004` written after `+0x000`). Of the runs only op 3's
-modes 4 and 5 are computed, and only for kind 14's own program: each word its set-up writes for the mode written since
-the last start and no other parameter word (so kind 6's op 3 and kind 17 are refused; a refused start ends the program).
-How the unit reads those words is I, from the set-up's arithmetic and the callers' use of the fill: the destination
-range as section 4 gives it, on the bus's memory (`emu/src/dev/bus.mjs`: the DRAM at `0xa0000000` and the live-view
-banks), the value as a little-endian 32-bit word at 4-byte aligned addresses (the firmware composes it per pixel pair).
-A range off a 4-byte boundary is refused unless the value's four bytes are equal (where the word's phase starts is not
-read), and so are every other op or mode, `+0x39c` other than 0, inconsistent `+0x084` / `+0x390` of a linear fill, rows
-longer than their pitch, a start while one runs and a read of `+0x3b0`. A-IMGPRO-1: the bytes are written and the end
-raised 1 ms of lab time after the start (the unit's real time is ?; the wait allows 1000 ms).
+`+0x00c` then `+0x018` written 1 while the unit is powered up (`+0x004` written after `+0x000`). Of the runs op 3's
+modes 4 and 5 are computed, for kind 14's own program, and kind 13's modes 0 and 1 (below). A fill is taken only for
+that program: each word its set-up writes for the mode written since the last start and no other parameter word (so kind
+6's op 3 and kind 17 are refused; a refused start ends the program). How the unit reads those words is I, from the
+set-up's arithmetic and the callers' use of the fill: the destination range as section 4 gives it, on the bus's memory
+(`emu/src/dev/bus.mjs`: the DRAM at `0xa0000000` and the live-view banks), the value as a little-endian 32-bit word at
+4-byte aligned addresses (the firmware composes it per pixel pair). A range off a 4-byte boundary is refused unless the
+value's four bytes are equal (where the word's phase starts is not read), and so are every other op or mode, `+0x39c`
+other than 0, inconsistent `+0x084` / `+0x390` of a linear fill, rows longer than their pitch, a start while one runs
+and a read of `+0x3b0`. A-IMGPRO-1: the bytes are written and the end raised 1 ms of lab time after the start (the
+unit's real time is ?; the wait allows 1000 ms).
+
+S-PROCOPY (`docs/hle-gaps/4.3.md` 4.3.49): kind 13's linear copy (mode 0, exactly its words written) is stood in only
+between two ranges neither of which touches the bus's memory: the lab holds no byte there, so none moves, and the end is
+raised after A-IMGPRO-1's time. Between two ranges wholly on the bus's memory the copy moves the bytes (the request is a
+memcpy, `0x5048ee39`; `+0x390` holds the source's low 7 bits and the destination's << 16), its split-off tail started by
+the handler (`docs/hle-gaps/4.8.md` 4.8.36). The Grainy Film texture build of E147, E146 and E143 copies its bands so
+(X: `0x4dfd4400` to `0x4ef04400`, `0xf30000` bytes), within REC's work pool (`docs/hle-gaps/4.3.md` 4.3.89); no run seen
+so far takes S-PROCOPY. A copy partly on the bus's memory, or whose `+0x080` / `+0x084` and `+0x390` disagree, is
+refused.
+
+A-IMGPRO-2 (`docs/hle-gaps/4.8.md` 4.8.37): kind 13's rectangle copy (mode 1, exactly its words written) moves the rows'
+bytes as they are, taken at the start and written after A-IMGPRO-1's time (I: the unit's own reading of the words is not
+read). Both rectangles must lie on the bus's memory and share no byte; two side by side in the same rows, as the touch
+swipe's slots, share none (4.8.51).
 
 ## 6. Open
 
 - The meaning of `+0x000` / `+0x004`, `+0x008` and the set and clear pairs (I); whether the start is `+0x00c`, `+0x018`
   or the pair (I: the pair, both always written together).
 - The fill value's phase at an address off a 4-byte boundary, and whether the unit fills by words or pixels (?).
-- Kinds 13, 16, 17 and 6: their pixel operations (copy modes 1..3, mode 8, the scaler's filter) are not modelled; the
-  chained linear copy's second segment is read (D) but not modelled.
+- Kinds 13, 16, 17 and 6: their pixel operations (copy modes 2 and 3, mode 8, the scaler's filter) are not modelled, nor
+  is a linear copy partly on the bus's memory.
 - The unit's time per run (A-IMGPRO-1).

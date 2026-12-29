@@ -32,6 +32,7 @@ The current bodies' files:
 | OM-1 Mark II v1.3 | E146 | `OLY_E_146_1300_0000_0000.BIN` | 240,517,120 |
 | OM-3 v1.1 | E147 | `OLY_E_147_1100_0000_0000.BIN` | 240,517,120 |
 | OM-5 v1.2 | E144 | `OLY_E_144_1200_0000_0000.BIN` | 92,274,688 |
+| OM-5 Mark II v1.1 | E148 | `OLY_E_148_1100_0000_0000.BIN` | 90,832,896 |
 
 ### From a web page
 
@@ -63,21 +64,28 @@ The encoding is the long-known Olympus `oly_fw_manip` scheme (community tool wit
 `http://xdel.ru/downloads/olympus-firmware/oly_fw_tools.zip`). It is neither compression nor encryption:
 
 - A file is a run of blocks `<head:32><body:len><tail:32>` that tiles the whole file.
-- Head and tail (little-endian, packed): `0x00` u16 type, ASCII `OE` / `OM` / `OA` / `OL`; `0x02` u16 model, a
-  big-endian nibble pair (OM-1 `14 30`, OM-1 Mark II `14 60`, OM-5 `14 40`); `0x04` u32 pad; `0x08` u32 load address;
-  `0x0C` u32 body length; `0x10` u16 version, BCD (`0x1900` is v1.9); `0x12` u16 pad; `0x14` u16 flags; `0x16` 6 pad
-  bytes; `0x1C` u32 checksum (0 in the head, minus the sum in the tail).
+- Head and tail (little-endian, packed; the same first 28 bytes, which the readers check since 2026-12-23): `0x00` u16
+  type, ASCII `OE` / `OM` / `OA` / `OL`; `0x02` u16 model, a big-endian nibble pair (OM-1 `14 30`, OM-1 Mark II `14 60`,
+  OM-5 `14 40`); `0x04` u32 pad; `0x08` u32 load address; `0x0C` u32 body length; `0x10` u16 version, BCD (`0x1900` is
+  v1.9); `0x12` u16 pad; `0x14` u16 flags; `0x16` 6 pad bytes (the word at `0x18` is a creation date, a Unix time, in
+  the sub-CPU's blocks and two of E109's, else 0); `0x1C` u32 checksum (0 in the head, minus the sum in the tail).
 - Flags: `0x0000` code, plain; `0x0100` code, scrambled; `0x0101` languages, strings and fonts; `0x0102` images;
   `0x0103` the camera's sounds, in the TG-7's update only (E145, load `0x471a0000`: an index of 16-byte entries
   `{address, size, 0, 0}` after the head, then RIFF WAVE files, PCM, 2 channels, 48 kHz, 16 bits, 512-aligned, X;
-  the OM-1 line's sound area at `0x4e420000` is in no update, `docs/hle-gaps.md` 4.5); `0x0106` large data; `0x0107`
-  the SCPU's image at `0x08000000` (`docs/om1-scpu-spec.md`); `0x010e` miscellaneous.
+  the OM-1 line's sound area at `0x4e420000` is in no update, `docs/hle-gaps/4.5.md` 4.5); `0x0106` large data; `0x0107`
+  the SCPU's image at `0x08000000` (`docs/om1-scpu-spec.md`); `0x010e` miscellaneous. Older bodies have
+  more (X, the heads): `0x0104` (E100, E101, E106-E108, E110-E112), `0x0109` and `0x010a` (E106, E107, E110), what
+  they hold is ?; `0x010f` and `0x0111` (E134), its subject detection's (I, `docs/om1-subject-spec.md` 3.5, U8).
 - In the camera's NAND each block sits at its head's load address as head + descrambled body + tail, the form the
   resource loader `0x501a8ca0` reads its indexes in (D, X on E143; `emu/src/fw/nand.mjs`).
 - Descrambling (flags != 0): per aligned 16 bytes `decoded[k] = encoded[PERM[k]] ^ 0xFF` with
   `PERM = [1,3,0,2, 6,4,7,5, 11,10,9,8, 13,14,12,15]`. An unaligned tail is kept as it is. There is no S-box and no
   key.
 - Checksum: the sum of the u32 little-endian words over the head, the descrambled body and the tail is 0.
+- The camera's updater checks, in this order: the length, the first 20 bytes of head against tail, the sum, the type's
+  first letter and the model (the Mark II also takes the OM-1's); not the version, the load address (where it writes the
+  block) or which blocks are there (X on E143, `analysis/oly-fw-analysis/README.md` 9). `node emu/test/test_fwcheck.mjs
+  --bin FILE` warns of each.
 - Main code load address: head field `0x08`, `0x50000000` on the OM-1 and the OM-1 Mark II. The run-time base the
   code's pointers assume is a different matter (`0x60021020` on E143; `docs/model-survey.md`).
 
@@ -87,8 +95,10 @@ use the same container and scramble as the old E-series. Block `blk02000000` is 
 
 Readers: `emu/src/fw/olyfw.mjs` (the JS unpacker the emulator uses; `emu/test/test_unpack.mjs` checks the blocks it
 walks against the files in `unpacked/E143`) and `tools/olyfw.py <BIN> [--dump]` (walks the blocks, descrambles, verifies
-the checksums and with `--dump` writes each block to the current directory). `olyfw.py` also has the inverse
-`scramble()`; all six OM-1 v1.9 blocks round-trip byte for byte.
+the checksums and with `--dump` writes each block to the current directory). A block that overruns the file, a checksum
+that is not 0, a head and tail that differ, bytes after the last block that are neither a block head nor padding of 0x00
+or 0xff, and a file without a block are named, and the exit status is 1; `--dump` does not write a damaged block.
+`olyfw.py` also has the inverse `scramble()`; all six OM-1 v1.9 blocks round-trip byte for byte.
 
 The descrambled main code is full of readable text: `OM-1`, `OM SYSTEM CAMERA`, lens names,
 `- uITRON Error Code -` (the RTOS is uITRON) and debug symbols such as `[GUI App] Class::method()`, about 97,000
@@ -99,11 +109,12 @@ of the time, while the ARM always-condition rate is 2.5% against about 80% for r
 
 Probing `hard_code=OLY<code>000000000` over E100-E199 (`node emu/bin/fw-survey.mjs probe`, 2026-10-19) finds 32
 bodies: E100-E101, E106-E113, E115, E117, E118, E120-E122, E125, E126, E129, E130, E132-E134, E137, E139, E140 and
-E142-E147. `docs/model-survey.md` lists them with model names and releases. E148-E199 return nothing; the OM System
-PEN announced on 2026-09-09 (shipped 2026-10-14, TruePic IX) was not yet on the server at the last probe.
+E142-E147. `docs/model-survey.md` lists them with model names and releases. E148-E199 returned nothing then; E148, the
+OM-5 Mark II, has been served since 2026-10-28 (v1.1, survey finding 65), which makes 33. The OM System PEN
+announced on 2026-09-09 (shipped 2026-10-14, TruePic IX) was not yet on the server at the last probe.
 
-All 32 use the same OE container and scramble (every block checksums) and the same AM33 reset head, back to the 2012
-E-PL5. Outside the OM-1 line (E143, E146, E147) all 29 use E144's MMIO bases (ISC `0x8fe00000`, VSC `0x9c000000`);
+All 33 use the same OE container and scramble (every block checksums) and the same AM33 reset head, back to the 2012
+E-PL5. Outside the OM-1 line (E143, E146, E147) all 30 use E144's MMIO bases (ISC `0x8fe00000`, VSC `0x9c000000`);
 `docs/model-survey.md` has the run-time bases, resource forms and how far each body ports.
 
 ## Repacking, patching and flashing (community knowledge)
@@ -122,7 +133,8 @@ Writing firmware to a camera can brick it.
   `oly_http.py`) through a hosts redirect of `fw01` / `dl01.olympus-imaging.com`; (c) jove's USB SCSI protocol
   (`oly_scsi.py`, SCSI opcodes `0xc0`-`0xc4`, write opcode `0x9119`).
 - `tools/om1_nd128.py` builds a version- and hash-locked research candidate from the OM-1 v1.9 `.BIN`
-  ([ND128 investigation](../analysis/nd128/README.md)). Its block checksums pass; it has not been tried on a camera.
+  ([ND128 investigation](../analysis/nd128/README.md)). Its block checksums pass and E143's own validation code accepts
+  it in the lab; it has not been tried on a camera, and must not be (the note).
 - All public decoders and addresses come from the earlier MN103 generation (E-M5 to Pen-F, 2012-2018). The old
   load-anchor trick (`": This command list"`, the next DWORD, then `"init\0init "`) does not apply to the OM-1; use
   head field `0x08`.

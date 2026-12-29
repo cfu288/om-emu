@@ -7,34 +7,54 @@ import { A, IMAGE_BASE, fact } from '../fw/model.mjs';
 import * as R from './resources.mjs';
 import * as D from './display.mjs';
 import { FirmwareError, runtime, where } from './hle.mjs';
-import { EXPECTED_RECORDS, GUI_GUARDS, KIND3_RECORD, KIND3_AREA, STRIDE, HEIGHT, REGISTRY, OsdLab, OSD_DEFAULTS, EngineError, format_error } from './osd.mjs';
+import { EXPECTED_RECORDS, GUI_GUARDS, KIND3_RECORD, KIND3_AREA, NRECORDS, STRIDE, HEIGHT, REGISTRY, OsdLab, OSD_DEFAULTS, EngineError, format_error } from './osd.mjs';
 import { ValueError } from './errors.mjs';
 import { decode_command } from './osdfmt.mjs';
 import { SP } from './sim.mjs';
 import { show } from '../util/show.mjs';
 import { deepEqual } from '../util/equal.mjs';
-import { pack, unpack, bytesHex } from '../util/bytes.mjs';
-import { hexDigits as fx } from '../util/hex.mjs';
+import { pack, unpack, bytesHex, u32 } from '../util/bytes.mjs';
+import { hex8 as h8 } from '../util/hex.mjs';
 
-export const POOL_INIT = A(0x510BAD63), POOL_TABLE = A(0x613292D0), LANG_LOADER = A(0x51257BFB), GENIFA_INIT = A(0x510B93DA);
-export const SETTINGS_READ = A(0x50B7B618), SETTINGS_READ_RA = A(0x50B4E88A);
-export const RES_GET = A(0x50B4ECF3), RES_GET_CALLERS = [A(0x51257C5A), A(0x51257CBA), A(0x51257D3D)];
-export const GC_CREATE = A(0x510B998E), GC_SET_DEVICE = A(0x510BA02C), GC_SET_BACKGROUND = A(0x510B9B39), GC_SET_FONT_BY_ID = A(0x510B9F70);
-export const GET_STRING = A(0x510BB079), DRAW_TEXT_BY_ID = A(0x510AE820), DRAW_TEXT = A(0x510AB0F9), GPIFONT_LOG = A(0x5124B173);
-export const API_VTABLE = A(0x60E38124), CUR_FONT = A(0x62B3E36C), STRING_LIST = A(0x60370858), FONT_LIST = A(0x603708A4);
-export const ICON_TABLE = A(0x62B3E364), ICON_AUX = A(0x60370AF8), DEVICES = A(0x62B3DC94), GPI_TEXT_CALLBACK = A(0x510BC7D8);
-export const GUI_BUFFER_TABLES = [A(0x62B3DFDC), A(0x62B3DFE4), A(0x62B3DFEC)], OFFSCREEN_RECORD = A(0x62B3DFF4);
-export const FONT_ENABLE = A(0x603657C5), STRING_BANK = A(0x603671C4), FRONT_BACK = A(0x603672F0), DRAW_OFFSET = A(0x6036731C);
+const POOL_INIT = A(0x510BAD63), POOL_TABLE = A(0x613292D0), LANG_LOADER = A(0x51257BFB), GENIFA_INIT = A(0x510B93DA);
+export const SETTINGS_READ = A(0x50B7B618);
+const SETTINGS_READ_RA = A(0x50B4E88A);
+export const RES_GET = A(0x50B4ECF3);
+const RES_GET_CALLERS = [A(0x51257C5A), A(0x51257CBA), A(0x51257D3D)];
+const GC_CREATE = A(0x510B998E), GC_SET_DEVICE = A(0x510BA02C), GC_SET_BACKGROUND = A(0x510B9B39);
+export const GC_SET_FONT_BY_ID = A(0x510B9F70);
+export const GET_STRING = A(0x510BB079);
+const DRAW_TEXT_BY_ID = A(0x510AE820);
+export const DRAW_TEXT = A(0x510AB0F9), GPIFONT_LOG = A(0x5124B173);
+const API_VTABLE = A(0x60E38124), CUR_FONT = A(0x62B3E36C), STRING_LIST = A(0x60370858), FONT_LIST = A(0x603708A4);
+const ICON_TABLE = A(0x62B3E364), ICON_AUX = A(0x60370AF8), DEVICES = A(0x62B3DC94), GPI_TEXT_CALLBACK = A(0x510BC7D8);
+// GUI_BUFFER_TABLES: GUI layer L's table of its buffers' records, one word per record of kind (L + 1) % 3 in their order
+// (E143's two a kind, the E144 family's four where its banks hold four: src/lab/osd.mjs GUI.banks; X, the words after
+// the GUI's creation on every body, docs/model-survey.md finding 160)
+const GUI_BUFFER_TABLES = [A(0x62B3DFDC), A(0x62B3DFE4), A(0x62B3DFEC)], OFFSCREEN_RECORD = A(0x62B3DFF4);
+// The icon words' contents (src/fw/facts.mjs iconStores, fact 'icons'): ICON_TABLE holds the icons record's word at
+// table_at, or the record's own address ('record'), ICON_AUX its word at aux_at. E143's word 0 and word 4 (the stores
+// after the resource get's return 0x51257d3d, D); the E144 and E118 families' the record and its word 16
+const ICON_WORDS = fact('icons', { table: 0x62B3E364, table_at: 0, aux: 0x60370AF8, aux_at: 4 });
+// The GUI's device records at DEVICES (src/fw/facts.mjs guiDevices, fact 'gui_devices'): count records of stride bytes,
+// the GUI's text callback GPI_TEXT_CALLBACK at callback_at in each. E143's 3 of 168, +108 (D: the set-up's loop,
+// src/fw/facts.mjs); 164 and 160 on the bodies whose callbacks struct is shorter
+const GUI_DEVICES = fact('gui_devices', { devices: 0x62B3DC94, stride: 168, count: 3, callback_at: 108 });
+const FONT_ENABLE = A(0x603657C5), STRING_BANK = A(0x603671C4), FRONT_BACK = A(0x603672F0);
+export const DRAW_OFFSET = A(0x6036731C);
 // LANG_SETTING: the language's store id, the one the language loader LANG_LOADER reads (E143 3009, D; another model's
 // read from its loader, src/fw/facts.mjs langSetting: E147 renumbered it 3011)
-export const ATTR_TABLE = A(0x62B3E3BC), LANG_SETTING = fact('text.lang_setting', 3009), SENTINEL = 0xC0000000, KIND3_BASE = A(0xB6ECC800);
+const ATTR_TABLE = A(0x62B3E3BC);
+export const LANG_SETTING = fact('text.lang_setting', 3009);
+const SENTINEL = 0xC0000000, KIND3_BASE = A(0xB6ECC800);
 
 // H-STACK: DrawText 0x510ab0f9 never initialises its iterator's skip count; the harness hands each DrawText call a
 // zeroed stack window of STACK_CLEAR bytes below SP (check_text's no-h-stack mutant sets it to 0: setStackClear).
-export let STACK_CLEAR = 0x1000;
+let STACK_CLEAR = 0x1000;
 export function setStackClear(n) { STACK_CLEAR = n; }
-export const DEFAULT_COLOUR = 10, DEFAULT_EDGE = 7, TEXT_LAYER = 1, PANEL_LAYER = 0, PANEL_COLOUR = 35;
-export const DEMO = [['en', [1020, 4414, 2872]], ['ja', [1020, 4414, 2872]], ['zh-CN', [1020, 4414, 2872]]];
+export const DEFAULT_COLOUR = 10, DEFAULT_EDGE = 7, TEXT_LAYER = 1;
+const PANEL_LAYER = 0, PANEL_COLOUR = 35;
+const DEMO = [['en', [1020, 4414, 2872]], ['ja', [1020, 4414, 2872]], ['zh-CN', [1020, 4414, 2872]]];
 export const STAND_INS = {
   'S-SET': 'settings read 0x50b7b618 returns the language setting-3009 value (experiment input)',
   'S-RES': 'resource get 0x50b4ecf3 copies the raw record to its link slot and returns it',
@@ -47,15 +67,13 @@ export const STAND_INS = {
   bracket: 'exec_start/exec_end around each drawing call',
   colours: 'text 10, edge 7 in palette 63',
 };
-const h8 = (v) => '0x' + fx(v >>> 0, 8);
 // UTF-16-LE of a str plus the NUL unit
-export function utf16(text) {
+function utf16(text) {
   const units = [];
   for (let i = 0; i < text.length; i++) units.push(text.charCodeAt(i));
   units.push(0);
   return pack(`<${units.length}H`, ...units);
 }
-const u32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
 const latin1 = (b) => { let s = ''; for (const c of b) s += String.fromCharCode(c); return s; };
 
 // The engine execution log as entries: [{seq, source, result, command}] (the raw
@@ -117,8 +135,7 @@ export const GuiMixin = (Base) => class extends Base {
   }
   // S-LOG (observer): records (file, line) and returns.
   _s_log(hle, r) {
-    const call = this.sim.read(r.mdr - 7, 7);
-    const size = call[0] === 0xDD ? call[6] : this.sim.read(r.mdr - 5, 5)[4];
+    const size = this.sim.read(r.mdr - 1, 1)[0];
     const args = unpack('<3I', this.sim.read(r.sp + size + 4, 12));
     const raw = this.sim.read(args[1], 32), z = raw.indexOf(0);
     this.font_log.push([latin1(z < 0 ? raw : raw.subarray(0, z)), args[2], where(r.mdr)]);
@@ -149,10 +166,10 @@ export const GuiMixin = (Base) => class extends Base {
       start = end;
     }
     this.records = [];
-    for (let i = 0; i < 6; i++) this.records.push(this.sim.u32(REGISTRY + 8 * i));
+    for (let i = 0; i < NRECORDS; i++) this.records.push(this.sim.u32(REGISTRY + 8 * i));
     this.records.push(KIND3_RECORD);
     this.surfaces = [];
-    for (let i = 0; i < 7; i++) this.surfaces.push(this.record(i));
+    for (let i = 0; i <= NRECORDS; i++) this.surfaces.push(this.record(i));
     this.init_log = this.engine.exec_log().map((row) => ({ seq: row[0], source: row[1], result: row[3], command: decode_command(row.slice(4, 4 + row[2])) }));
     this.init_commands = this.engine.exec_total();
     this.init_errors = this.engine.errors();
@@ -176,18 +193,18 @@ export const GuiMixin = (Base) => class extends Base {
     const want = [...EXPECTED_RECORDS.map(([b]) => [b, STRIDE, HEIGHT]), [KIND3_AREA[0], STRIDE, KIND3_AREA[1]]];
     if (JSON.stringify(got) !== JSON.stringify(want)) out.push(`registry ${show(got)} != guarded ${show(want)}`);
     const recs = this.records;
-    const tables = GUI_BUFFER_TABLES.map((t) => unpack('<II', this.sim.read(t, 8)));
-    const wantT = [[recs[2], recs[3]], [recs[4], recs[5]], [recs[0], recs[1]]];
+    const wantT = GUI_BUFFER_TABLES.map((_, layer) => recs.filter((r, i) => i < EXPECTED_RECORDS.length && EXPECTED_RECORDS[i][1] === (layer + 1) % 3));
+    const tables = GUI_BUFFER_TABLES.map((t, layer) => unpack(`<${wantT[layer].length}I`, this.sim.read(t, 4 * wantT[layer].length)));
     if (JSON.stringify(tables) !== JSON.stringify(wantT)) out.push(`GUI buffer tables ${show(tables.map((t) => t.map((a) => '0x' + a.toString(16))))}`);
     if (this.sim.u32(OFFSCREEN_RECORD) !== KIND3_RECORD) out.push(`offscreen record ${h8(this.sim.u32(OFFSCREEN_RECORD))}`);
-    for (let n = 0; n < 3; n++) {
-      const dev = DEVICES + 168 * n;
-      if (this.sim.u32(dev + 108) !== runtime(GPI_TEXT_CALLBACK)) out.push(`device ${n} +108 = ${h8(this.sim.u32(dev + 108))}`);
+    for (let n = 0; n < GUI_DEVICES.count; n++) {
+      const dev = DEVICES + GUI_DEVICES.stride * n, cb = GUI_DEVICES.callback_at;
+      if (this.sim.u32(dev + cb) !== runtime(GPI_TEXT_CALLBACK)) out.push(`device ${n} +${cb} = ${h8(this.sim.u32(dev + cb))}`);
     }
     const sr = R.raw_record(this.langs.get(this.lang).strings_record, this.block);
     const s0 = u32(sr, 0), s1 = u32(sr, 4);
-    const blob0 = R.blobs(this.block)[0][1];
-    const icon0 = u32(blob0, 0), icon1 = u32(blob0, 4);
+    const [load0, blob0] = R.blobs(this.block)[0];
+    const icon0 = ICON_WORDS.table_at === 'record' ? load0 : u32(blob0, ICON_WORDS.table_at), icon1 = u32(blob0, ICON_WORDS.aux_at);
     for (const [name, address, value] of [['font', CUR_FONT, R.FONT_SLOT[0]], ['pStringsList', STRING_LIST, s0],
       ['pFontsList', FONT_LIST, s1], ['icon table', ICON_TABLE, icon0], ['icon word 1', ICON_AUX, icon1]]) {
       if (this.sim.u32(address) !== value) out.push(`${name} (${h8(address)}) = ${h8(this.sim.u32(address))}, expected ${h8(value)}`);
@@ -200,8 +217,9 @@ export const GuiMixin = (Base) => class extends Base {
     const entry = this.langs.get(this.lang);
     const wantLoaded = [[entry.font_record, 0], [entry.strings_record, 2], [R.layout(this.block).images[0], 1]];
     if (JSON.stringify(this.init_loaded) !== JSON.stringify(wantLoaded)) out.push(`resource calls ${show(this.init_loaded)}`);
+    // the API object's word: E143's place, read by a rule on the other bodies (src/fw/facts.mjs apiObject)
     if (this.sim.u32(A(0x603613B0)) === 0 || this.sim.u32(this.sim.u32(A(0x603613B0))) !== API_VTABLE) {
-      out.push('resource/settings API object (0x603613b0) has no vtable 0x60e38124');
+      out.push(`resource/settings API object (${h8(A(0x603613B0))}) has no vtable ${h8(API_VTABLE)}`);
     }
     const kinds = new Map();
     for (const e of this.init_log) kinds.set(e.command.name, (kinds.get(e.command.name) ?? 0) + 1);
@@ -233,7 +251,7 @@ export const GuiMixin = (Base) => class extends Base {
     if (!(this.call(GC_SET_DEVICE, { a0: gc, d0: layer, a1: 0 }).d0 & 0xFFFF)) throw new FirmwareError(`gc set device ${layer} returned 0`);
     this.call(GC_SET_BACKGROUND, { a0: gc, d0: 0xFFFFFFFF });
     this.call(GC_SET_FONT_BY_ID, { a0: gc, d0: font_id });
-    if (this.sim.u32(gc + 72) !== DEVICES + 168 * layer || !this.sim.u32(gc + 76)) {
+    if (this.sim.u32(gc + 72) !== DEVICES + GUI_DEVICES.stride * layer || !this.sim.u32(gc + 76)) {
       throw new FirmwareError(`gc ${h8(gc)}: device ${h8(this.sim.u32(gc + 72))}, font handle ${h8(this.sim.u32(gc + 76))}`);
     }
     this.gcs.push([gc, font_id]);
@@ -246,10 +264,11 @@ export const GuiMixin = (Base) => class extends Base {
     const address = this.call(GET_STRING, { d0: sid }).a0 >>> 0;
     return [address, this.read_utf16(address)];
   }
-  // The record the text callback draws into: *(0x62b3dfdc + 8 * layer + 4 * byte 0x603672f0).
+  // The record the text callback draws into: word (byte 0x603672f0) of layer's table (E143: *(0x62b3dfdc + 8 * layer +
+  // 4 * byte)).
   front_record(layer) {
     const index = this.sim.read(FRONT_BACK, 1)[0];
-    return this.sim.u32(GUI_BUFFER_TABLES[0] + 8 * layer + 4 * index);
+    return this.sim.u32(GUI_BUFFER_TABLES[layer] + 4 * index);
   }
   buffer_of(layer) {
     const i = this.records.indexOf(this.front_record(layer));
@@ -257,11 +276,14 @@ export const GuiMixin = (Base) => class extends Base {
     return i;
   }
   // H-CLEAR: the harness writes zeros (debugger write) into rect (x, y, w, h) of the layer's front record.
-  clear_layer(layer = TEXT_LAYER, rect = [0, 0, 1664, 1200]) {
+  clear_layer(layer = TEXT_LAYER, rect = [0, 0, STRIDE, HEIGHT]) {
     const s = this.surfaces[this.buffer_of(layer)], [x, y, w, h] = rect;
     if (x < 0 || y < 0 || x + w > s.stride || y + h > s.height) throw new ValueError(`clear rect ${show(rect)} outside the record`);
     if (w === s.stride) this.sim.write(s.base + y * s.stride, new Uint8Array(w * h));
-    else for (let row = y; row < y + h; row++) this.sim.write(s.base + row * s.stride + x, new Uint8Array(w));
+    else {
+      const zero = new Uint8Array(w);
+      for (let row = y; row < y + h; row++) this.sim.write(s.base + row * s.stride + x, zero);
+    }
   }
   // One DrawTextById (sid) or DrawText (literal text) call in its own exec bracket; box (x0, y0, x1, y1) inclusive,
   // default (x, y, 1599, 1199). H-STYLE: {+0 colour, +4 0, +8 0, +12 h-align, +13 v-align, +14..+21 margins 0, +22 edge}.
@@ -325,7 +347,7 @@ export class TextDisplayLab extends GuiMixin(D.DisplayLab) {
 // ---- demo
 // One block of three 64-px lines per language at x = 24, y = 12 + 64 * line; H-SWITCH between blocks; a translucent
 // panel behind each block on GUI layer 0.
-export function demo_blocks(lab, gc, content, colour, edge) {
+function demo_blocks(lab, gc, content, colour, edge) {
   const drawn = [];
   let line = 0;
   for (const [lang, items] of content) {

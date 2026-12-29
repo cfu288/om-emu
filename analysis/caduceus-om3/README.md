@@ -21,7 +21,10 @@ round's base. Where this round's modules changed what the lab shows, the text ma
 base `ae63e25`, took up section 7's follow-ups against the checkout at `0b1d5cb`, which adds v0.29.1; its modules are
 listed in 4.1, and where it changed a result the text says so. A third round on 2026-11-14, on base `a68dca3` and the
 same checkout, took up the second round's follow-ups in the same way, and a fourth later that day, on base `b36e3e5`,
-took up the third's. No excerpt of Caduceus' code, no byte of its patch and no picture it draws is committed.
+took up the third's. A fifth on 2026-11-17, on base `19befb74`, read upstream's eight releases since (v0.29.2 to
+v0.30.3, checkout `78a809e`), pinned them and judged what in them is useful here (section 8). A sixth on 2026-11-22,
+on base `6b111c6b`, pinned the eight after that (v0.30.4-alpha to v0.40.2) from their release assets (section 9). No
+excerpt of Caduceus' code, no byte of its patch and no picture it draws is committed.
 
 **Licence.** The repository is Apache-2.0 (`LICENSE`) with a `NOTICE` that says the release patch files hold only the
 bytes the project writes, that its tour screenshots were drawn by om-emu running its firmware, and that its developer
@@ -81,6 +84,16 @@ made on an older om-emu (they name `147ca89` and `d24ff9d`, 2026-11-03 and 2026-
    cache flush answered, the OM-3's display switch, the picture's shot in TAKE's own table, the stock stage builders
    pinned on a job the test writes, and their Grain route and halation pass checked by calls (4.1, 4.6).
    **Corrections to om-emu's docs:** four (section 5), all made.
+7. **Since (2026-11-17, section 8).** Eight more releases, v0.29.2 to v0.30.3 (custom modes, Delete remap, per-mode
+   settings, Color Mix and RGB curves, films at switch-on), run in the lab as published and pinned with no poke; their
+   films load before any half press from v0.30 on and their `CURVES.BIN` is kept in store M (X). Of use here: the
+   firmware's own setting names in container block 2 (X on E143, E146 and E147), the mode codes and the still / movie
+   switch's byte (X), the stage list's colour-matrix call and a shot's job types (D), and three camera-vs-lab
+   differences around the mode change, unexplained. One correction (2.7's family 898).
+8. **Since (2026-11-22, section 9).** Eight more, v0.30.4-alpha to v0.40.2 (crop modes, borders, their own grain,
+   screen-info rows), all pass v0.30.3's flow as pinned; the one new observation is the audit naming the settings
+   store's save, which their patch now enters. Two lab limits their `research/TESTING.md` still states (`fopen`
+   truncation, no still / movie switch in `bin/session.mjs`) no longer hold.
 
 ## 1. What it is, and how it is built and delivered
 
@@ -174,19 +187,19 @@ port's `storage.nand.access` and its read mode), logs a non-zero result and then
 `mov (0xa32de590),d1; or d1,d0; mov d0,(0xa32de590)` with `d0 = 1 << (n - 1)` at `0x50024f13..0x50024f1b` (D). Those
 two are the block's only absolute references to `0xa32de590` (X, a scan of every aligned and unaligned word), so the
 word has no reader in stock code. Its E143 twin is `0xa32df1f8`, set by `0x50024e6b` in USTART_L2 `0x50024572`
-(`docs/hle-gaps.md` 4.6); the port pairs that loader with E147's `0x500245a5` (X, `PORTS.E147`). In a stock E147
+(`docs/hle-gaps/4.6.md` 4.6); the port pairs that loader with E147's `0x500245a5` (X, `PORTS.E147`). In a stock E147
 session at `f2b326b` it read 0 at open and after S2 (X), as the lab runs no loader. S-SECLOADED now sets it as the
 loader leaves it (`emu/FIDELITY-NOTES.md` 7.17): it reads `0x3ff` at open with no write, stock and under v0.29 (X).
 
 The phase mask beside it, `0xa32de58c` (`FACTS.E147.boot.stage`), has three references: the wait `0x50024e1b` and the
-per-section step's `or` at `0x5002503e..0x50025046` (X, the same scan). Bit n - 1 is set by section n's step after
-its static constructors; CPU 0 runs the steps of every section but 8, whose step CPU 1 runs, and the steps of 9 and 10
-are posted only after stage 8's bit (D, `docs/hle-gaps.md` 4.6.4). S-BOOTSTAGE sets the bits of sections 1 to 7, whose
+per-section step's `or` at `0x5002503e..0x50025046` (X, the same scan). Bit n - 1 is set by section n's step after its
+static constructors; CPU 0 runs the steps of every section but 8, whose step CPU 1 runs, and the steps of 9 and 10 are
+posted only after stage 8's bit (D, `docs/hle-gaps/4.6.md` 4.6.4). S-BOOTSTAGE sets the bits of sections 1 to 7, whose
 constructors the lab runs (or which have none), and the word reads `0x7f` at open (X, 2026-11-14; it read 1, bit 0
-alone, before). Their gate does not test it; only the card-load worker of v0.25..v0.27 waited for bits `0x2e9` (D,
-their source), which include bits 7 and 9. Of those releases the patch audit lists a task in patched bytes for v0.26.2
-and v0.27 only (X, the regression run of 4.2), and there the worker never gets past that wait: setting bits 7 and 9
-would need CPU 1 to run section 8's six constructors.
+alone, before; `0x3ff` since 2026-12-23, CPU 1 native). Their gate does not test it; only the card-load worker of
+v0.25..v0.27 waited for bits `0x2e9` (D, their source), which include bits 7 and 9. Of those releases the patch audit
+lists a task in patched bytes for v0.26.2 and v0.27 only (X, the regression run of 4.2), and there the worker gets past
+that wait since 2026-12-23, when CPU 1 went native on E147 (`docs/hle-gaps/4.6.md` 4.6.27).
 
 ### 2.3 The media word and its setter
 
@@ -196,7 +209,7 @@ kind 8 at `0x60369300` and kind 1 at `0x603692f8` (D, `0x50adf011..0x50adf034`),
 `0x50bd33fd` when its checks pass (D). S-CARD writes SD's word `0xF000` (`camapp.mjs`, since `2d10425`, 2026-11-12), and
 a stock session reads `0xF000` there at open (X), so their write of that word is redundant now. At a card's removal the
 slot's card-switch case of the sequence parts writes NOT_PRESENT `0x1001`, at an insertion NO_MOUNT 0, and the media
-manager's status update then rewrites each slot's word from its device (D, `docs/hle-gaps.md` 4.8.3). Since 2026-11-14
+manager's status update then rewrites each slot's word from its device (D, `docs/hle-gaps/4.8.md` 4.8.3). Since 2026-11-14
 S-MEDIA writes the same for the first slot at a removal and an insertion, and S-CARD writes NOT_PRESENT at a start with
 the slot empty (X: a stock session started with `--no-card` reads `01100000` at `0x60369308`).
 
@@ -237,7 +250,7 @@ ImageDescription `0x010e` 32 bytes at `+0x5a8`, Make at `+0x5c8`, Model at `+0x5
 `FACTS.E147.rec_file.exif.tags`' offsets, an independent check. In the lab at `f2b326b` the site never ran (X, stock
 and v0.29, S1 then S2): the set-up's UserComment loop `0x50434fd7` (theirs `0x60455ff7`) ran once, the per-shot fill
 did not, as S-EXIFPRM stood in for TAKE's EXIF set. Since H-RECPRECON the EXIF set runs natively at S2
-(`docs/hle-gaps.md` 4.3.11), the fill site with it: under v0.29 the S2 picture on the card has ImageDescription
+(`docs/hle-gaps/4.3a.md` 4.3.11), the fill site with it: under v0.29 the S2 picture on the card has ImageDescription
 `FILM 1 Portra 400` and a UserComment that starts `Caduceus FILM 1 Portra 400` (X, `refs/exif.mjs` on the file
 `bin/session.mjs` took off the card, section 4.2), and a `trace:` of the site records one arrival per S2 press, stock
 and v0.29 (X, second round). Of the exposure fields beside them, ExposureTime is the session's exposure plan since
@@ -248,13 +261,16 @@ and v0.29 (X, second round). Of the exposure fields beside them, ExposureTime is
 - **Creative Dial (D, `0x501f58a5`, theirs `0x602168c5`).** The power-on routine reads UI code `0x1906` through
   `0x501570c5` and, for values 1, 2, 3, 4, 5, prints a `picd_00n!` string and sets setting 897 (the Picture Mode
   family) to 900, 899, 898, 901, 988 through `0x503cf304` (theirs `0x603f0324`; E143's `0x503c4b2f`, port pair X). That
-  the four physical positions are CRT = 900, ART = 899, COLOR = 901 and MONO = 988 (898 none) is their report. At
+  the four physical positions are CRT = 900, ART = 899, COLOR = 901 and MONO = 988 is their report. 898 is not "none",
+  as this note said until 2026-11-17: the firmware names it `MODE_COLORTONE_DIAL_NEUTRAL`, the standard picture modes'
+  family, and their #65 notes log it at the dial's standard position (X for the name, their report for the position;
+  8.3). At
   `f2b326b` the lab fixed the dial at one idle position and did not reach this routine once a session was open (X).
   The dial is now a play control on E147 (`creative_dial`, `--creative-dial K`): a turn and the start position set
   setting 897 natively to the families above, and a power cycle keeps the position (X, `emu/test/test_cdial.mjs`).
   Whether that path goes through this routine is not read (?).
 - **Settings getters (X, port pairs).** Their capture-safe getter `0x50042360` (theirs `0x60063380`) is om-emu's
-  "settings read" of REC_IMAGE (`docs/hle-gaps.md`'s table; E143's camera-state read `0x500417da`,
+  "settings read" of REC_IMAGE (`docs/hle-gaps/4.3a.md` 4.3.5's table; E143's camera-state read `0x500417da`,
   `FACTS.E147.rec_image.settings`); their setting getter `0x503cf0f1` (theirs `0x603f0111`) is E143's `0x503c49ab`
   (`docs/om1-settings-spec.md`). They report that calling the other getter (theirs `0x603f039d`) during a capture
   rebooted the camera (v0.24).
@@ -313,10 +329,10 @@ empty too (X, the regression run of 4.2).
 | Capture-path crashes: v0.24's getter during capture, lk6's WB read from the heap at S1, ft5 / ft7 / ft8, rc2b's broken file, grain with RAW+JPEG | reboot, hang, a file with EXIF and thumbnail only | not reached ("the emulator cannot capture") | TAKE, development and encode are stood in (S-RELSEQ, S-EXPOSE, S-EXIFPRM, S-JPEGENC) | the photo code: closed, the per-shot EXIF fill runs (4.1); the still set-up (`.hook_su`): runs at S2 since 2026-11-14, what it builds not checked (4.1, follow-up 1); development: follow-up 9 |
 | `fb`-prefixed `movbu (d8,An),Am` (gt1) | misread | "worked" | om-emu faults on `fb` with nn = 2 (`src/core/cpu.mjs`, D); the instruction sat in the capture path the lab never ran (I) | nothing in the CPU |
 | lk7 / lk9: block code in the uncached heap on the COLOR switch | 1 s hang, restart | fine | no fetch cost, watchdog or stack-depth model | not taken (4.4) |
-| The colour wheel's plane | drawn | `PLANC_UNOBSERVED`, on stock too | the OpenVG / K3000 stack on CPU 1 is dormant (`docs/hle-gaps.md` 4.12) | follow-up 10 |
+| The colour wheel's plane | drawn | `PLANC_UNOBSERVED`, on stock too | the OpenVG / K3000 stack on CPU 1 is dormant (`docs/hle-gaps/4.12.md` 4.12) | follow-up 10 |
 | Their guide pictures (Test 11) | drawn | `BMP_TOKEN`, not drawn | the OSD engine refused every run across a row end; stock has none (X, 4.1) | closed: format 0x0B's runs go on in the next row (A-BMPWRAP, 4.1) |
 | v0.27's sporadic start-up hang with the dial moved while off | hang | not shown | one deterministic schedule; no dial position | the position: closed, the dial is an input a power cycle keeps (4.1); the race is not taken |
-| Stills-mode arrow keys and the front dial (`research/BUTTONS.md`) | differ | other setting ids read | until 2026-11-13 the lab's movie mode on E147: its still / movie switch started at a movie position, and the button-function lookup then takes its movie column (`docs/hle-gaps.md` 4.1.13, D) | the arrows and the front dial: closed, at the stills position the arrows read setting ids 50..53 and the dials work, agreeing with their camera results (X, 2026-11-14, 4.1; the camera's side their report); OK on their custom Picture Mode row (their test 12) and the ISO and Fn keys still differ (section 6) |
+| Stills-mode arrow keys and the front dial (`research/BUTTONS.md`) | differ | other setting ids read | until 2026-11-13 the lab's movie mode on E147: its still / movie switch started at a movie position, and the button-function lookup then takes its movie column (`docs/hle-gaps/4.1.md` 4.1.13, D) | the arrows and the front dial: closed, at the stills position the arrows read setting ids 50..53 and the dials work, agreeing with their camera results (X, 2026-11-14, 4.1; the camera's side their report); OK on their custom Picture Mode row (their test 12) and the ISO and Fn keys still differ (section 6) |
 
 **Where the lab answered.** Their notebook credits the lab with a frame bug that overwrote a saved register (`gd_set`),
 a cached-alias relocation landing at a wild address, an assembler-made wild call that stopped the session (the lab was
@@ -356,10 +372,10 @@ Each option, its stand-in and its status are in `emu/README.md`; where the lab d
 - **S-SECLOADED** (FIDELITY 7.17): the copied mask (2.2) set as the loader leaves it, one bit per case of the image's
   own end switch. Replaces their mask write.
 - **The loaded-ranges mode** (`--loaded auto|on|off`, S-STALERAM, FIDELITY 4.8; `auto`, the default, is on with a
-  patch overlay on E143, E146 and E147). DRAM gets only what the reset head and the loader copy (2.1), by the patched
-  image's own end words; the rest holds `0xA5`. What it does, checked on the round's final tree with made-up patches
-  through `bin/debug.mjs` on E147 (X; a call at `0x60f49700`, in section 6's loaded tail, to a routine
-  `mov 0x12345678,d0; ret` placed in the stock `0xff` padding):
+  patch overlay on every body but E118, E120 and E122, whose section loader the lab does not read). DRAM gets
+  only what the reset head and the loader copy (2.1), by the patched image's own end words; the rest holds `0xA5`.
+  What it does, checked on the round's final tree with made-up patches through `bin/debug.mjs` on E147 (X; a call at
+  `0x60f49700`, in section 6's loaded tail, to a routine `mov 0x12345678,d0; ret` placed in the stock `0xff` padding):
 
   | The routine at | Result |
   |---|---|
@@ -385,7 +401,7 @@ Each option, its stand-in and its status are in `emu/README.md`; where the lab d
   function run to its return through the lab's own call path, its hooks answering as for the lab's own calls, every
   register returned. In the loaded-ranges mode a call into code the boot does not load or is not shown to load is
   refused before it runs. Replaces their stubs (4.3; for calls into the middle of a function, below).
-- **The per-shot EXIF fill** (2.6), run with the EXIF set natively at S2 (H-RECPRECON, `docs/hle-gaps.md` 4.3.11):
+- **The per-shot EXIF fill** (2.6), run with the EXIF set natively at S2 (H-RECPRECON, `docs/hle-gaps/4.3a.md` 4.3.11):
   their photo code runs, and its fields are read back from the card's JPEG.
 - **A scripted session tool**: `bin/session.mjs` and its module `host/session.mjs` (`openSession`), the supported
   scripting API. A headless play session runs from tokens: keys, dials, switches, waits, `power:off` and `restart`, shots,
@@ -414,9 +430,9 @@ The second round (base `ae63e25`) adds:
 - **The regression run of every release** (`emu/test/test_caduceus.mjs`, its pins in
   `emu/test/fixtures/caduceus-releases.json`; 4.2).
 - **A film's values below the pixels** (`emu/test/test_looks.mjs`; 4.6).
-- **The still path's coverage below S2, pinned per body** (`emu/test/test_storage.mjs` STILL_PATH, `docs/hle-gaps.md`
+- **The still path's coverage below S2, pinned per body** (`emu/test/test_storage.mjs` STILL_PATH, `docs/hle-gaps/4.3a.md`
   4.3.12; 4.4).
-- **E147 in stills mode** (`src/fw/models.mjs` switch_idle, `docs/hle-gaps.md` 4.1.13). The lab started the OM-3's
+- **E147 in stills mode** (`src/fw/models.mjs` switch_idle, `docs/hle-gaps/4.1.md` 4.1.13). The lab started the OM-3's
   still / movie switch (UI_IN's position switch `0x1909`) at a movie position, so every E147 session ran the camera
   application in its movie mode (setting 44 = 1, X); sessions now start at the stills position. v0.29's flows pass as
   before (X: 4.2's recipe, and a 63-step flow whose EXIF is the same but for the dates and whose frames are the same
@@ -442,23 +458,24 @@ The third round (base `a68dca3`, 2026-11-14) adds:
   overrun of its lab time, where fixed 50 ms slices first added the overruns up: E143's `wait:1500` 1634.8 ms then,
   1534.8 ms now). The 2026-11-13 runs of this note used one-input waits; the recipe and every release's pins pass on the
   sliced waits (4.2).
-- **The still / movie switch** (`still_movie`, the page's key U, `switch:still_movie=K` with K 0..2; `docs/hle-gaps.md`
+- **The still / movie switch** (`still_movie`, the page's key U, `switch:still_movie=K` with K 0..2; `docs/hle-gaps/4.1.md`
   4.1.13): positions 0 and 1 give the application's movie mode (setting 44 = 1) once moved, 2 the stills mode
   sessions start in; a power cycle on the kept state carries it (X, `emu/test/test_smswitch.mjs`).
 - **A power-on without a card** (`--no-card`, the tokens `card:out` and `card:in`, `:2` for the second slot): the
   boot mounts nothing and the shooting screen shows "No Card"; a restart keeps the slot as the last session left it.
   S-MEDIA and S-CARD write the first slot's media word as the firmware does (2.3), so v0.29.1's films with no card need
-  no poke (4.2; `docs/hle-gaps.md` 4.8.3, `emu/test/test_nocard.mjs`).
-- **The boot-stage bits** (S-BOOTSTAGE, `emu/FIDELITY-NOTES.md` 7.19): bits 0 to 6, the sections whose static
-  constructors the lab runs or which have none (2.2). Their v0.26.2 / v0.27 worker still waits, for bits 7 and 9.
-- **The camera's pipeline constructor for a still** (`docs/hle-gaps.md` 4.3.12): S-RECREQ's packet carries the
+  no poke (4.2; `docs/hle-gaps/4.8.md` 4.8.3, `emu/test/test_nocard.mjs`).
+- **The boot-stage bits** (`emu/FIDELITY-NOTES.md` 7.19): bits 0 to 6 by S-BOOTSTAGE, the sections whose static
+  constructors the lab runs or which have none (2.2), bits 7 to 9 by the firmware's own steps with CPU 1 native, so that
+  their v0.26.2 / v0.27 worker runs (4.2).
+- **The camera's pipeline constructor for a still** (`docs/hle-gaps/4.3a.md` 4.3.12): S-RECREQ's packet carries the
   requester's still Command 16 and S-EXIFPRM writes the picture mode as TAKE's fill does, so on E147 at COLOR, MONO and
   ART the image library's create takes the constructor `0x504966f7` and the second step's stub `0x50496710`, after
   CreateParam's extension allocates its two buffers through MM natively. The 2026-11-13 hang at that allocation was
   the lab's: with Command 0 the buffer's size was 0, and MM's retry loop never ends for that request. On v0.29 at
   COLOR their `.hook_su` runs once per S2 and calls the stock set-up `0x504987bb` once, and the picture carries the
   film's ImageDescription (X, `emu/test/test_stillsetup.mjs --caduceus`). What their set-up code builds is not checked.
-- **TAKE's exposure in the shot's record** (S-EXIFPRM, `docs/hle-gaps.md` 4.3.13): StlRdy1's exposure-record fill run
+- **TAKE's exposure in the shot's record** (S-EXIFPRM, `docs/hle-gaps/4.3a.md` 4.3.13): StlRdy1's exposure-record fill run
   natively on the settings the exposure plan publishes, TAKE_EXPOSE's shutter range and takepic's copy into the block,
   so the picture's ExposureTime is the session's plan (4.2's: 1/200 s, X). On E146 and E147 the plan then existed only
   once S1 had left the start screen; since the fourth round it exists from the start (below).
@@ -475,19 +492,19 @@ The fourth round (base `b36e3e5`, 2026-11-14) adds:
 - **A patch's own cache flush** (H-PATCHFLUSH, `emu/FIDELITY-NOTES.md` 7.16): a call of the kernel's flush whose calling
   instruction and return address lie on patched bytes is answered as the stock callers the lab lists are; a stock routine the patch calls
   that flushes on its own stays refused. Their halation pass needed it (4.6).
-- **The OM-3's display switch and TFT start** (H-CHAINREST, `docs/hle-gaps.md` 4.4.4): the switch failed the lab's
+- **The OM-3's display switch and TFT start** (H-CHAINREST, `docs/hle-gaps/4.4.md` 4.4.4): the switch failed the lab's
   re-entry check in either direction, and a TFT start published no frame before the first wait. Both were the lab's:
   the touch task did not run, and a settle ended inside the touch driver's 1 ms sleeps. With the touch task running
   and lab time run on through those sleeps, `eye`, `lv` and `switch:eye=V` switch both ways and a `shot:` right after
   the open has a frame (X, `emu/test/test_dispswitch.mjs`); a shot straight after the start has the exposure plan
   (1/200 s).
-- **The picture's shot in TAKE's table** (H-SHOTALLOC, `docs/hle-gaps.md` 4.3.13): api_rec's allocation and free run
-  natively around each picture, as the application's take buffer does; the EXIF parameters are that shot's record,
+- **The picture's shot in TAKE's table** (H-SHOTALLOC, `docs/hle-gaps/4.3a.md` 4.3.13): api_rec's allocation and free
+  run natively around each picture, as the application's take buffer does; the EXIF parameters are that shot's record,
   and ImageParam's sources find its buffers, which hold no sensor image.
-- **The stock stage builders** (`emu/test/test_stages.mjs`, A-STAGEJOB, `docs/hle-gaps.md` 4.3.12): the stages their
-  hooks sit in (the COLOR stage and its HSL builder, the LUT builder, the tone step, the gamma stage, the YC packing,
-  the grain builder, the register writer) called standalone on stock E147 (and E122, E143) with outputs and read sets
-  pinned. Without `OM_CADUCEUS`, this is the stock side a hook's output is compared with (4.6).
+- **The stock stage builders** (`emu/test/test_stages.mjs`, A-STAGEJOB, `docs/hle-gaps/4.3a.md` 4.3.12): the stages
+  their hooks sit in (the COLOR stage and its HSL builder, the LUT builder, the tone step, the gamma stage, the YC
+  packing, the grain builder, the register writer) called standalone on stock E147 (and E122, E143) with outputs and read
+  sets pinned. Without `OM_CADUCEUS`, this is the stock side a hook's output is compared with (4.6).
 - **Their Grain route and halation pass by calls**, and their still set-up code traced at S2
   (`emu/test/test_lookcode.mjs`, `emu/test/test_stillsetup.mjs --caduceus`; 4.6).
 
@@ -557,26 +574,27 @@ OM_CADUCEUS=$C OM_EMU_MODEL=E147 node emu/test/test_caduceus.mjs --pin v0.30 [--
 
 Each folder's `patch.json` and the card files the flow puts must have their pinned sha256 (a change fails: upstream
 changed a published release), and the reader must give the pinned `main_sha256_before` and `_after`; a folder with no
-pin is reported as unpinned and the others still run. The flow: the release's card files on a card `bin/card.mjs` made
+pin is reported as unpinned and the others still run. Under `--strict`, as `bin/test.mjs` runs it, such a folder runs
+too, on its default flow, and needs its pin in `caduceus-strict.json`. The flow: the release's
+card files on a card `bin/card.mjs` made
 (v0.29 on: `LOOKS.BIN` alone; v0.24.1, which ships none, gets v0.25's); the open under the loaded-ranges mode with the
 pinned patch audit; the copied mask; their state word 0 at 4.5 s and set after S1; the Picture Mode page; from v0.24.1
 the names of FILM 1, 2 and 20 as their string getter gives them for the list's title ids (`0x7f10` + j, their source),
 right five times to FILM 2 and OK; S2 and the picture's ImageDescription and photo code prefix (`FILM 2 Gold 200`,
-`Caduceus FILM 2 Gold 200 om3.1.` from v0.27; the films of v0.29 and v0.29.1 give `Portra 160`); the page's title by
-the same getter (id 203, which their code answers with the selected film's name); the card's `OM3MOD` files (v0.24.1 to
+`Caduceus FILM 2 Gold 200 om3.1.` from v0.27; the films of v0.29 and v0.29.1 give `Portra 160`); the page's title by the
+same getter (id 203, which their code answers with the selected film's name); the card's `OM3MOD` files (v0.24.1 to
 v0.28 write `EDITS.BIN`, `BUNDLES.BIN` and `.NEW` copies, v0.29 on nothing); `power:off`, a restart (from v0.29 on a
 blank card), S1, S2 and the title again: the film kept; for v0.29-beta, v0.29 and v0.29.1 the no-card part below. Frames
-are not pinned. Measured (X, 2026-11-13, on `d38ceff`): all 19 folders from v0.16 to v0.29.1 as pinned, 24 to 35 s
-each, 3 min 20 s with three at once; again on `ea57fac` (2026-11-14, the waits sliced), 35 to 50 s each, 6 min 31 s
-with two at once on a machine other jobs loaded. That round moved two pins: the no-card part of the three releases
-(below), and the notes of v0.26.2 and v0.27, whose outcome did not change. The pins' controls are
-in the test: v0.29 with section 6's end word put back to stock stops at the open naming section 6 (651 ranges in the
-audit's `unloaded`), and a pin with one digest character changed fails; with S-SECLOADED left out of the lab the flows
-of v0.16, v0.25, v0.29 and v0.29.1 fail (X, by hand). What it cannot show, pinned as such: v0.16 to v0.22 keep their
-looks on the colour wheel's page, whose plane the lab does not compose; v0.26.2's and v0.27's load at power-on never
-runs, as their worker (H-PATCHTASK) waits for boot-stage bits `0x2e9` at `0xa32de58c`, of which S-BOOTSTAGE sets the
-bits of sections 1 to 7 and not bits 7 and 9, which follow section 8's step on CPU 1 (2.2; D, their source; X: the
-state word is still 0 after 4.5 s), so the half press loads the films.
+are not pinned. Measured (X, 2026-11-13, on `d38ceff`): all 19 folders from v0.16 to v0.29.1 as pinned, 24 to 35 s each,
+3 min 20 s with three at once; again on `ea57fac` (2026-11-14, the waits sliced), 35 to 50 s each, 6 min 31 s with two
+at once on a machine other jobs loaded. That round moved two pins: the no-card part of the three releases (below), and
+the notes of v0.26.2 and v0.27, whose outcome did not change. The pins' controls are in the test: v0.29 with section 6's
+end word put back to stock stops at the open naming section 6 (651 ranges in the audit's `unloaded`), and a pin with one
+digest character changed fails; with S-SECLOADED left out of the lab the flows of v0.16, v0.25, v0.29 and v0.29.1 fail
+(X, by hand). What it cannot show, pinned as such: v0.16 to v0.22 keep their looks on the colour wheel's page, whose
+plane the lab does not compose. v0.26.2's and v0.27's load at power-on (their worker, H-PATCHTASK, waits for boot-stage
+bits `0x2e9` at `0xa32de58c`, 2.2) runs since 2026-12-23 (X: the state word is set 4.5 s after the open, before the half
+press; it was 0 before CPU 1 went native on E147).
 
 **Below the pixels, per release** (4.6; each reads `$C/releases/$OM_CADUCEUS_RELEASE`, `v0.29` by default, and runs
 about 20 to 30 s):
@@ -628,7 +646,7 @@ Their main driver (`tools/emulator/session_ed1.mjs`, D) against `bin/session.mjs
 | card injection; the card out | `restart:card=FILE`; `card:out` and `card:in` while the camera runs, `--no-card` for a start with the slot empty (4.1) |
 | the still / movie switch, eye and mode | `switch:still_movie=K`, `switch:mode_dial=K`, `eye`, `switch:eye=0\|1` |
 | calls of whole functions (getters, setters, malloc) | `call:FN:d0=..`, every register returned; the lab's hooks answer as for its own calls, where their stepping ran past them |
-| calls from a spec with memory, sp or pc and stop pcs (`ncall`, `tonecall`) | `call:FN:entry=PC,stop=PC,frame=MASK/SIZE`, or `call:@FILE` with the op's whole request (memory, reads, scratch, restore); `sp` and `mdr` are the frame the harness's CALL builds, a larger frame for code that moved `sp` before the entry (their two drivers give their values so, 4.1) |
+| calls from a spec with memory, sp or pc and stop pcs (`ncall`, `tonecall`) | `call:FN:entry=PC,stop=PC,frame=MASK/SIZE`, or `call:@FILE` with the op's whole request (memory, reads, scratch, restore); `sp` and `mdr` are the frame the harness's CALL builds, a larger frame for code that moved `sp` before the entry (their two drivers give their values so, 4.1); since 2026-12-13 a request may give `sp` in its own scratch and `mdr` at the entry (`mdr=` on the token) |
 | exec-trace watches (`WATCH`, `WSTACK`, ...) | `trace:PC`, `trace:mem:ADDR:LEN[:r\|w\|rw]`: each step's hits with the 16 registers and counts; `break:` with `read:` and the other tokens at the stop, then `resume`; `trace:PC:stack=N` is `WSTACK`, the N words from `sp` up at every hit |
 | a dump of RAM (`0x60000000..0x63000000`, `0xa2000000..0xa6000000`) | `dump:ADDR:LEN:FILE`, at most 64 MiB a token, so one token per range here; ranges the boot does not load are named in the record with S-STALERAM's fill |
 | the player's `a15` and EVF options (`a15: 'on'`, the TFT) | `--a15 auto\|off\|on`, `--device tft\|evf`; `eye`, `lv` and `switch:eye=V` switch the display live, both ways on E147 since the fourth round (4.1) |
@@ -645,14 +663,15 @@ Their main driver (`tools/emulator/session_ed1.mjs`, D) against `bin/session.mjs
   `.hook_su` runs, X at COLOR),
   ImageParam's body and the release, on a shot TAKE's own table holds (H-SHOTALLOC); the parameter set, the run, its
   stages and kinds do not run (S-JPEGENC), nor do TAKE's shot-record fill and takepic, of which S-EXIFPRM stands in for
-  the exposure copy (`docs/hle-gaps.md` 4.3.12, 4.3.13; X, pinned per body in `emu/test/test_storage.mjs`). The stages
+  the exposure copy (`docs/hle-gaps/4.3a.md` 4.3.12, 4.3.13; X, pinned per body in `emu/test/test_storage.mjs`). The stages
   their hooks sit in are reached only by calls, on a job the test writes (4.6).
-- **A film with Grain at S2**: their work-list hook asks the stock texture builder, whose build is a request to the
-  pipeline unit, and the lab has no model of the page it writes: the session stops there (4.6, X). So such a film is
-  checked by calls, not by a shot.
+- **A film with Grain at S2**: their work-list hook asks the stock texture builder, whose build S-PIPETEX stands in for
+  since 2026-12-13 (`docs/hle-gaps/4.3.md` 4.3.49): with the whole NAND from the `.BIN` S2 writes the film's picture
+  (`emu/test/test_stillsetup.mjs --caduceus`), whose pixels are the lab's, without the grain. The NAND extract holds the
+  texture's source since 2026-12-23 (`docs/hle-gaps/4.8.md` 4.8.43); their film was not run on it.
 - **The bus window inside a call**: a buffer that the window maps (where the camera keeps its images) is not reached
-  by a call: the mapper's own flush, the window's second register and its cached view stop it (4.6), so `hl_run` is
-  checked on a buffer in main DRAM only.
+  by a call: the mapper's own flush and the window's second register stop it (4.6); a buffer in the window's present
+  segment is reached since the lab's DRAM is 512 MiB (2026-11-23, X in `test_lookcode.mjs`).
 - **The colour wheel's plane**: the GPU plane is not composed (`PLANC_UNOBSERVED`, stock too), so on the wheel's pages
   the published frame stays the one before them and `shot:` cannot show the wheel or its guides (X).
 - **The boot order** of sections against the tasks that call into them (FIDELITY 7.18).
@@ -663,22 +682,21 @@ Their main driver (`tools/emulator/session_ed1.mjs`, D) against `bin/session.mjs
   reported as not applied.
 - **The EXIF FNumber and ISO**: `0/10` and 25 are not filled in the lab. Their sources are read: FNumber from TAKE's
   lens fill and the lens step, ISO from setting 50522 handed back by the strobe sequence; both need TAKE's fills run
-  natively in order and the strobe sequence's init (`docs/hle-gaps.md` 4.3.13). ExposureTime is the session's exposure
+  natively in order and the strobe sequence's init (`docs/hle-gaps/4.3a.md` 4.3.13). ExposureTime is the session's exposure
   plan (X, 4.2).
 - **Picture runs across a row end in formats other than 0x0B**, and a run past a picture's last row: the OSD engine
   refuses them (`BMP_TOKEN`, in the step's `osd_errors`, which fails the step); A-BMPWRAP covers format 0x0B only, the
   one their pictures use.
 - **The second slot's media word** where no media manager runs (camapp 1): S-MEDIA and S-CARD write the first slot's
-  only (`docs/hle-gaps.md` 4.8.3). The OM-3 has one slot.
-- **Their power-on film load (v0.26.2, v0.27)**: its worker waits for boot-stage bits 7 and 9, which need CPU 1 to run
-  section 8's constructors (2.2, 4.2); the half press loads the films instead.
+  only (`docs/hle-gaps/4.8.md` 4.8.3). The OM-3 has one slot.
 - **Some of E147's keys**: OK on their custom Picture Mode row, which the camera takes as another event than the lab
   (their test 12; section 6), the ISO key and the other Fn-type keys (not wired on E147), and what tells the still /
-  movie switch's two movie positions apart (`docs/hle-gaps.md` 4.1.13).
-- **A call at a debug stop** reaching a lab hook other than memset, memcpy and `prop_get` ends as `CallHooked`, and a
-  call at a watchpoint's stop is refused (`emu/README.md` "The debug API"). A stop is a main-loop visit an untraced run
-  need not make, so the interrupt taken after it may differ; logging traces and a break at a hooked pc do not change the
-  run (X).
+  movie switch's two movie positions apart (`docs/hle-gaps/4.1.md` 4.1.13).
+- **A call at a debug stop** reaching a lab hook other than memset, memcpy, `prop_get` and (since 2026-12-13) the
+  kernel's prints, `errlog` and `clk_ctrl` ends as `CallHooked`, and a call at a watchpoint's stop is refused
+  (`emu/README.md` "The debug API"). A call's own `sp` (in its scratch) and `mdr` are fields since 2026-12-13. A stop is
+  a main-loop visit an untraced run need not make, so the interrupt taken after it may differ; logging traces and a
+  break at a hooked pc do not change the run (X).
 - **`bin/nav.mjs` on E147**: its bring-up check stops at start, stock too (X: `error: bring-up: tasks started: [...]`).
   Use `bin/session.mjs`.
 
@@ -761,7 +779,7 @@ reads with the film's values. It does not show what the development does with th
 
 **The hooks on their outputs (X, 2026-11-14).** `emu/test/test_lookhooks.mjs` (with `OM_CADUCEUS`; about 30 s)
 checks hue and lightness (`hl_pp`), Blacks and Whites (`tone`) and split toning with Tone Balance (`st_run`) on what
-they write, without pixels. The job layout is read from the stages (`docs/hle-gaps.md` 4.3.12, D) and agrees with
+they write, without pixels. The job layout is read from the stages (`docs/hle-gaps/4.3a.md` 4.3.12, D) and agrees with
 their notes: C+4 the request R, C+12 the output O, C+48 the gamma stage's key, C+60 the LUT builder's flags. The test
 writes a minimal still job into a call's scratch: R's key 11 (COLOR), R+14 `0x1000`, an image size at R+1660 (their
 stage test's; the gamma stage divides by it) and C+60 = `0x4134063e`, the LUT builder's test mask (their `tonecall`'s;
@@ -796,7 +814,7 @@ where the film has values.
 
 **The stock side (X, 2026-11-14).** `emu/test/test_stages.mjs` (no `OM_CADUCEUS`; `bin/test.mjs` runs it on E122,
 E143 and E147) calls the same stages on stock E147 standalone, each builder on a job of its own, and pins their
-outputs and every job byte each reads (`docs/hle-gaps.md` 4.3.12). The hook test's job is the same kind of
+outputs and every job byte each reads (`docs/hle-gaps/4.3a.md` 4.3.12). The hook test's job is the same kind of
 assumption, named there A-STAGEJOB (`emu/FIDELITY-NOTES.md` 8.2): the values are the stages' answers to that job, and
 a camera's job may hold other bytes where both leave 0 (on E147, 37 of the 117 bytes the stage list reads while they
 are 0 change an output when set, X).
@@ -810,35 +828,34 @@ glow (the Soft Focus job flags and the blend weight) is not checked.
 shows only "off", and the films used here are the release's with those bytes set by the test, a `LOOKS.BIN` their
 format defines (the CRC recomputed), put on the card as any other.
 
-*What their set-up code does at S2* (`emu/test/test_stillsetup.mjs --caduceus`, 15 checks on v0.29 and v0.29.1;
-traces and one breakpoint through `host/session.mjs`; the same seen with `trace:`, `trace:mem:`, `break:` and `read:`
-through `bin/session.mjs` on both releases, by hand). With the shipped FILM 3 (no Grain) the S2 press runs their
-work-list hook's site `0x50497d71` once, the `.hook_su` site and the stock set-up `0x504987bb` once each, their set-up
-entry (the code block's +112, the block's address read from their heap block) once, called from their stub after the
-stock set-up returns, and the stock texture builder `0x504ac901` and attach `0x5049b0af` never. A watch on job+8324
-over the press sees three accesses (by hand): a stock store of 0 (`0x50492868`, among the job's other fields), one
-read by their code (0) and one by the stock clean-up `0x50498cb9` (at `0x50498cc1`). So **without Grain their set-up
-code writes nothing into the job**; the one stock function it calls is the settings getter, for the effective COLOR
-profile (D, their `xb_slot`). With FILM 3's Grain set to Med the press stops at a breakpoint on the builder: reached
-from their code block, after the work-list site and before the set-up, with a0 the still's resource manager (the
-word at S+10280) and the 6-byte key `00 10 00 01 00 00`, which is the block the stock set-up makes for Grainy Film at
-`0x504989a6` (the still parameters' u16 at +40 and byte at +44, the stock helper `0x504967db`'s answer, the byte at
-+55, 0; D on both sides; their code calls the helper itself, X); the job's key is 11 and job+8324 still 0. This
-agrees with their `xblock.s` (`xb_wl`, `xb_tex`, `xb_su`): since their ft8b the texture is asked for when the work
-list is built, and the set-up's entry only marks a texture made earlier. Two places of their `research/NOTES.md`
-differ from it and from the stock code: the ft1 paragraph, which has the set-up make the texture, describes the
-earlier build; and "Grainy Film's grain path" gives the builder a 7-byte block with the byte at (20,sp), which is the
-block of the three other builders the set-up calls (at `0x5049883a`, `0x5049889c` and `0x50498916`), where the block
-made at `0x504989a6` has 6 bytes and no such byte (D), as their `xb_tex` makes it. Let go, the builder does not come
-back in the lab: nothing is cached, so it builds (`0x504ae099`, the place their notes leave open), and the build is a
-kind-3 request with stage `0xf002` to the pipeline unit, which stops the session at the page that takes the stages'
-output block (`om1.imgpipe UNKNOWN write 0x9c201014`, at `0x50482e5c`; `docs/hle-gaps.md` 4.3.12). So in the lab **a
-film with Grain does not finish S2**, at any level (X, Low and Med), the test pins that as the lab's limit, and the
-store of the texture at job+8324 is not reached.
+*What their set-up code does at S2* (`emu/test/test_stillsetup.mjs --caduceus`, 15 checks on v0.29 and v0.29.1; traces
+and one breakpoint through `host/session.mjs`; the same seen with `trace:`, `trace:mem:`, `break:` and `read:` through
+`bin/session.mjs` on both releases, by hand). With the shipped FILM 3 (no Grain) the S2 press runs their work-list
+hook's site `0x50497d71` once, the `.hook_su` site and the stock set-up `0x504987bb` once each, their set-up entry (the
+code block's +112, the block's address read from their heap block) once, called from their stub after the stock set-up
+returns, and the stock texture builder `0x504ac901` and attach `0x5049b0af` never. A watch on job+8324 over the press
+sees three accesses (by hand): a stock store of 0 (`0x50492868`, among the job's other fields), one read by their code
+(0) and one by the stock clean-up `0x50498cb9` (at `0x50498cc1`). So **without Grain their set-up code writes nothing
+into the job**; the one stock function it calls is the settings getter, for the effective COLOR profile (D, their
+`xb_slot`). With FILM 3's Grain set to Med the press stops at a breakpoint on the builder: reached from their code
+block, after the work-list site and before the set-up, with a0 the still's resource manager (the word at S+10280) and
+the 6-byte key `00 10 00 01 00 00`, which is the block the stock set-up makes for Grainy Film at `0x504989a6` (the still
+parameters' u16 at +40 and byte at +44, the stock helper `0x504967db`'s answer, the byte at +55, 0; D on both sides;
+their code calls the helper itself, X); the job's key is 11 and job+8324 still 0. This agrees with their `xblock.s`
+(`xb_wl`, `xb_tex`, `xb_su`): since their ft8b the texture is asked for when the work list is built, and the set-up's
+entry only marks a texture made earlier. Two places of their `research/NOTES.md` differ from it and from the stock code:
+the ft1 paragraph, which has the set-up make the texture, describes the earlier build; and "Grainy Film's grain path"
+gives the builder a 7-byte block with the byte at (20,sp), which is the block of the three other builders the set-up
+calls (at `0x5049883a`, `0x5049889c` and `0x50498916`), where the block made at `0x504989a6` has 6 bytes and no such
+byte (D), as their `xb_tex` makes it. Let go, nothing is cached, so the builder builds (`0x504ae099`, the place their
+notes leave open): a kind-3 request with stage `0xf002` to the pipeline unit. On 2026-11-14 this stopped the session at
+the page that takes the stages' output block (`om1.imgpipe UNKNOWN write 0x9c201014`, at `0x50482e5c`;
+`docs/hle-gaps/4.3a.md` 4.3.12); since 4.3.49 the build succeeds and S2 writes the film's picture where the session
+reads the whole NAND from the `.BIN` (X, Med).
 
 *The route at its sites, by calls* (`emu/test/test_lookcode.mjs`, with `OM_CADUCEUS`; 68 checks on v0.29 and v0.29.1,
-about 30 s). The job is written into each call's scratch from the stock code's reads (`docs/hle-gaps.md` 4.3.12, D):
-the still's context S with its parameters' key 11 and flags `0x1000` (as the lab's COLOR still has them, X), the job
+about 30 s). The job is written into each call's scratch from the stock code's reads (`docs/hle-gaps/4.3a.md` 4.3.12,
+D): the still's context S with its parameters' key 11 and flags `0x1000` (as the lab's COLOR still has them, X), the job
 with key 11, the request R (key 11, output `0x1000`, kind 0, no effect) with its context C and register image,
 and, where a film asked for one, a texture object of the test's (19 patterned words) at job+8324. Everything else in
 the job is 0: these are the hooks on that job, not the camera's values. Five calls a film, on the blank camera and
@@ -871,7 +888,7 @@ and set-up. What it does not show: the texture itself, the request the camera bu
 their state bytes in the code block (the texture flag, the request and the context they remember) as the last call
 set them, pointing into a scratch that is given back, so no shot is taken in that session. The stock grain (key 12's
 requests with stage `0x0901` or `0x0902`: the level byte +1751, the gain tables behind combiners 31 and 32, the seed
-at +188) is read in `docs/hle-gaps.md` 4.3.12 and not run here.
+at +188) is read in `docs/hle-gaps/4.3a.md` 4.3.12 and not run here.
 
 *Halation on pixels.* `hl_run` (`0x50f6d3fc` in v0.29 and v0.29.1, found at run time as the one call with its frame
 in their code block) is called on YCbYCr 4:2:2 frames the test draws into the call's scratch, with a buffer record
@@ -901,31 +918,33 @@ lab answers at once for the stock callers it lists and refused for theirs; the l
 patched bytes too (H-PATCHFLUSH, `emu/FIDELITY-NOTES.md` 7.16: no stock caller's code is there, and the lab has no
 caches), without which the call on the first frame ended at that flush, 766 instructions in.
 
-The bus window does not work inside a call, in three places. (1) A buffer outside main DRAM and outside the window's
-present segment, as the camera's image buffers are (their notes give a still's texture at bus `0x4dfd4400`), goes
-through the firmware's window mapper `0x5004fff8`, which flushes the cache itself (return `0x50050030`), a stock
-caller the lab does not list: the call is refused there, which the test keeps as a control. (2) With that flush
-answered (a trial change, not kept), the mapper's next step reads the window's second register `0x9810004c` (at
+A move of the bus window does not work inside a call, in two places, and until 2026-11-23 a third stopped its present
+segment too. (1) A buffer outside main DRAM and outside the window's present segment, as the camera's image buffers are
+(their notes give a still's texture at bus `0x4dfd4400`), goes through the firmware's window mapper `0x5004fff8`, which
+flushes the cache itself (return `0x50050030`), a stock caller the lab does not list: the call is refused there, which
+the test keeps as a control. (2) With that flush answered (a trial change, not kept), the mapper's next step reads the
+window's second register `0x9810004c` (at
 `0x5005003e`), which the lab's window device does not have (it models `0x98100058` alone): a bus error. What that
 register is has not been read (?), so the mapper's caller is not listed. (3) A buffer in the window's present
 segment (`0xb8000000..0xbfffffff` after the boot) needs no mapper, but their pass reads its rows through the
-window's cached view, `0x40000000` below the window (their source: `0x78000000..0x7fffffff`), which the lab does not
-map: an access fault, the test's second control. So the pass's arithmetic and its direct branch are checked; the
-window branch (the mapper, the window's cached view and the flush after each row) is not.
+window's cached view, `0x40000000` below the window (their source: `0x78000000..0x7fffffff`), which the lab did not map:
+an access fault. Since the E143 family's DRAM is 512 MiB it backs that view, and the call reads its rows there and
+returns (X, `test_lookcode.mjs`). So the pass's arithmetic, its direct branch and the window branch on the present
+segment are run; the mapper is not.
 
 **What stands between the hook sites and the JPEG**, in the camera's order (I for the order):
 
 1. **TAKE's shot** (S-RELSEQ, S-EXPOSE, S-TAKEFRAME): no take request and no RAW frame. Since 2026-11-14 the shot
    exists in TAKE's own table with its record and buffers (H-SHOTALLOC: api_rec's allocation and free natively, as the
    application's take buffer; X on E143, E146 and E147), ImageParam's four sources find its buffers, and TAKE's
-   exposure record reaches the shot's record (S-EXIFPRM runs its fill natively; `docs/hle-gaps.md` 4.3.13). The
+   exposure record reaches the shot's record (S-EXIFPRM runs its fill natively; `docs/hle-gaps/4.3a.md` 4.3.13). The
    buffers hold no sensor image. Next (4.3.13's revised plan, I for the sizes): TAKE's own fills natively on that shot
    and TAKE's context, in the still states' order (days: FNumber, the lens fields, the WB mode and key), the strobe
    sequence's init (Sv, so ISO), then a declared S-RAWFRAME for the Bayer and thumbnail buffers, as the lab has no
    sensor readout; TAKE_EXPOSE's still request and TAKE's still states with their neighbours stood in, 1-2 weeks.
 2. **The white balance gains** (S-RECREQ in place of REC_PREPRO's step; REC_RAWNR's on E147): the shot record's four
    gains stay 0 and the library's parameter set divides by them (X, an E143 probe on H-SHOTALLOC's shot: fault 6 at
-   `0x505099e0`); on the camera a computation over TAKE's shot fields gives them (`docs/hle-gaps.md` 4.3.4, D on E143).
+   `0x505099e0`); on the camera a computation over TAKE's shot fields gives them (`docs/hle-gaps/4.3a.md` 4.3.4, D on E143).
    Each of its inputs is now read to its writer (4.3.13, D on E143): six settings TAKE's fills read, two that exist
    (the preset gains, the thumbnail's handle), the key and the frame count from the still states' own code, two from
    the strobe sequence's answer, eight fields no fill of TAKE's writes (their writers ?), and the thumbnail's pixels,
@@ -934,34 +953,34 @@ window branch (the mapper, the window's cached view and the flush after each row
    own WB reads (`0x50442192`, `0x504666a3`) belong to this step is not read (?).
 3. **The image library's parameter set, the run and Jpeg_Result** (S-JPEGENC's three steps, on E147 as on E143 since
    2026-11-11, `emu/src/lab/rec.mjs`, D): the stage table, the work pool (a probe's allocator walk did not end on E143,
-   `docs/hle-gaps.md` 4.3.4, X) and the development stages whose builders their hooks patch (I; the work-list hook is
+   `docs/hle-gaps/4.3a.md` 4.3.4, X) and the development stages whose builders their hooks patch (I; the work-list hook is
    reached from rec_jpeg_make_image through `0x5049272b` in a static call scan, D, and did not run, X). Size: the
-   library is about 275k instructions, 162k of them straight-line parameter packing (`docs/hle-gaps.md` 4.3, D); the
+   library is about 275k instructions, 162k of them straight-line parameter packing (`docs/hle-gaps/4.3.md` 4.3, D); the
    set and the run's set-up natively up to the pipeline unit's request: weeks after 1 and 2 (I). With 1 to 3 every data
    hook in the table runs where the camera runs it, and its records, LUTs and tables can be checked against LOOKS.BIN
    on the camera's job, not only on the job the call test writes.
 4. **The pipeline unit at `0x9c200000`**: one kind 0 request makes the developed image and the primary JPEG. Its
    protocol (the unit masks, the set-up, the go, the end's IRQ 288) is read and modelled for the play module's decode
-   only (S-IMGPIPE, `docs/hle-gaps.md` 4.8.13; D and X on E143, whose board E147 shares). The development's pages are
+   only (S-IMGPIPE, `docs/hle-gaps/4.8.md` 4.8.13; D and X on E143, whose board E147 shares). The development's pages are
    read as far as the writers that copy the stages' blocks to them (4.8.13 "The development's pages", D on E143 and
    E147: the stages' output O goes to the page `+0x1000` at its `+0x80`, the RGB gamma tables and the luminance LUT
    it points at to `+0xc800`), so a hook's records and tables can be followed to a page and an offset. The lab keeps
    no page for them: a development request's first write there is a bus error. Which unit-mask bits such a request
    sets and what the pages' words mean are not known (?), and the firmware gives no evidence of the pixel processing
-   (`docs/hle-gaps.md` 4.3, D), so a model of it is a declared stand-in, and a data look checked on its pixels would
+   (`docs/hle-gaps/4.3.md` 4.3, D), so a model of it is a declared stand-in, and a data look checked on its pixels would
    check that stand-in, not the camera. Size: months (I). Grainy Film's texture, which their Grain route asks the
    stock builder for, is built on this unit too (a kind-3 request): a film with Grain stops the lab's S2 at that
    page's first write (X, above). (Corrected 2026-11-14: this said the unit's registers and interrupts were not
    read.)
-5. **The JPEG codec at `0x99901000`**: driver and registers read (`docs/hle-gaps.md` 4.3.9, D on E143), fed by the
+5. **The JPEG codec at `0x99901000`**: driver and registers read (`docs/hle-gaps/4.3a.md` 4.3.9, D on E143), fed by the
    unit, no buffer address of its own. Size: days after 4 (I).
 6. **S-IMGPRO's other request kinds**: only kind 14's fills are computed; Jpeg_Result's kind 13 copy is not. Size: days
    (I).
 7. **The CPU passes on pixels** (`hl_run`, `xb_gs`): they would run on the lab's CPU once a developed image is in
    memory after the Soft Focus blend, so they wait on 3 and 4 (I). Before that, `hl_run` called on a frame in a call's
    scratch gives their definition's frame byte for byte (X, above); a buffer where the camera keeps the image goes
-   through the bus window, which a call does not get through (the mapper's own cache flush and second register, the
-   window's cached view; above), and the CPU grain (`xb_gs`'s luma pass) is not tried.
+   through a move of the bus window, which a call does not get through (the mapper's own cache flush and second
+   register; above), and the CPU grain (`xb_gs`'s luma pass) is not tried.
 8. **Container component 2** (the white frames' layers): not loaded (`frames` not applied, 4.1). Size: days (I); the
    blend itself is the unit's.
 
@@ -973,7 +992,7 @@ reaches a development stage's hook where the camera reaches it; the still set-up
 
 All four are made (2026-11-13).
 
-1. `docs/hle-gaps.md` 4.6 ("CPU 2's code and loader") said the lab's image already holds every segment and the copies
+1. `docs/hle-gaps/4.6.md` 4.6 ("CPU 2's code and loader") said the lab's image already holds every segment and the copies
    matter only to a cold boot (I). On the camera the bytes past each loader end are not loaded (their report, 2.1), so
    the copies and their order matter to any image whose code or data lies past an end or runs before its section is
    copied; on E147 the same structure is `load_section` `0x50024eb5`, the end switch `0x50024e4c` and the copied mask
@@ -1004,25 +1023,25 @@ front dial (section 3's table).
   loaded-ranges mode should use is a model choice, not a fact.
 - When the tasks that call into sections 9 and 10 run relative to their copies, the order behind their v0.20-t1 boot
   loop. The copies' own order is read: sections 1 to 8 at once, section 9 after stage 7's bit, section 10 after stage
-  8's, which CPU 1 sets (D, `docs/hle-gaps.md` 4.6.4).
-- What the per-section step's region set-up in the block `0x99700000` does (`docs/hle-gaps.md` 4.6.4; the string
+  8's, which CPU 1 sets (D, `docs/hle-gaps/4.6.md` 4.6.4).
+- What the per-section step's region set-up in the block `0x99700000` does (`docs/hle-gaps/4.6.md` 4.6.4; the string
   "[DbgSup-" follows its pointer table, D). The lab has no device there and does not do it (?).
 - Why the camera sends their custom Picture Mode row's OK as another event than the lab's (their test 12), and the
   ISO and other Fn-type keys, which are not wired on E147 in the lab. Their test 12 and 13 builds are not in
   `releases/`, so neither was re-run as built.
-- What tells the still / movie switch's positions 0 and 1 apart (setting 2188 is written 2 at 0 and 1 at 1, X; its
-  reader is not read), and whether the camera's start sets setting 44 from the switch, which the lab's does not
-  (`docs/hle-gaps.md` 4.1.13).
+- (Settled 2026-12-13, `docs/hle-gaps/4.1.md` 4.1.46.) The still / movie switch's positions 0, 1, 2 are the
+  firmware's API_ACTION_DIAL SQ, MOVIE and STILL (its name table, D), 2188 is that value less one and picks the S&Q
+  movie quality at 2 (D), as their notes have it; the camera's start sets 44 and 2188 from the switch (X).
 - Whether the camera, too, brings a film picked without a later half press back as `Color Profile k` after a power
   cycle (4.2; the lab's order, I for the camera).
 - Which bits of the stage list's flags (the job's +60) the camera sets on a still, and what its request holds where
   the tests' jobs leave 0; the hook test takes their `tonecall`'s mask, the stage test all ones (4.6, ?). One
-  development job dumped from a camera would answer both (`docs/hle-gaps.md` section 8).
-- What the bus window's second register `0x9810004c` is, which E147's window mapper reads after its flush, and how the
-  window's cached view (`0x78000000..0x7fffffff` by their source) maps (4.6, `docs/om1-vsc-spec.md`); both stand
-  between a call and `hl_run`'s window branch.
+  development job dumped from a camera would answer both (`docs/hle-gaps/8.md` section 8).
+- What the bus window's second register `0x9810004c` is, which E147's window mapper reads after its flush (4.6,
+  `docs/om1-vsc-spec.md`); it stands between a call and a move of the window.
 - Who sets the stages `0x0901` and `0x0902` and the level byte +1751 on a key-12 request (the stock grain's combiners 31
-  and 32, `docs/hle-gaps.md` 4.3.12), and what the texture's build `0x504ae099` writes on the pipeline unit's pages.
+  and 32, `docs/hle-gaps/4.3a.md` 4.3.12), and what the texture's build `0x504ae099` writes on the pipeline unit's
+  pages.
 - Why the firmware's `fopen` found `DEBUG.TXT` but not `DEBUG.ON` in the lab (their notebook; not tried on a camera).
 - Whether E143's SD updater accepts a modified main block as E147's does.
 
@@ -1038,13 +1057,13 @@ texture's build stops at the pipeline unit), 2 (the shot's buffers as TAKE's, H-
 the lab's, fixed; E143's own failure right after S2's rec view stays open, `docs/ROADMAP.md` "Debug API follow-ups" 7)
 and 6 (halation by a call, on a buffer in main DRAM) in the fourth (4.1, 4.6). What they left is below.
 
-1. **TAKE's fills natively on the allocated shot** (`docs/hle-gaps.md` 4.3.13's 1b and 1c): the mode bytes, StlRdy1's
+1. **TAKE's fills natively on the allocated shot** (`docs/hle-gaps/4.3a.md` 4.3.13's 1b and 1c): the mode bytes, StlRdy1's
    exposure request, the shot-record fill (with E147's settings 63153 at COLOR and 63281 at MONO), the key, takepic,
    the lens fill and the third fill, in the still states' order on TAKE's own context, in place of S-EXIFPRM's copies;
    then the strobe sequence's init. Size: days each (I; read on E143, E146's and E147's Rdy builder and lens fill not
    yet). Payoff: FNumber, ISO and the lens fields in their pictures' EXIF, and the white balance's inputs (4.6 list 1
    and 2).
-2. **A camera's development job** (`docs/hle-gaps.md` section 8): one COLOR shot and one other mode dumped at the
+2. **A camera's development job** (`docs/hle-gaps/8.md` section 8): one COLOR shot and one other mode dumped at the
    stage wrapper by a patched build. Their project builds such patches and runs them on an OM-3. Size: minutes to ask,
    a day to digest; it depends on a third party, and nothing has been asked. Payoff: the hook and stage checks on a
    camera's job instead of the tests' (4.6).
@@ -1052,28 +1071,229 @@ and 6 (halation by a call, on a buffer in main DRAM) in the fourth (4.1, 4.6). W
    0's tables), the Fn lever and setting 534, and the still / movie switch's two movie positions (6). Size: days (I).
    Payoff: the Button Function paths users run.
 4. **The second slot's media word** where no media manager runs: a rule for the setter's second-slot store, then
-   S-MEDIA and S-CARD writing it (`docs/hle-gaps.md` 4.8.3). Size: a few days (I). Payoff: E143 and E146 only; the
+   S-MEDIA and S-CARD writing it (`docs/hle-gaps/4.8.md` 4.8.3). Size: a few days (I). Payoff: E143 and E146 only; the
    OM-3 has one slot.
-5. **The bus window inside a call**, for `hl_run`'s window branch: what the register `0x9810004c` is, the mapper's
-   flush listed once its caller is read, and the window's cached view (6). Size: days to a week, if the register's
+5. **The bus window inside a call**, for `hl_run`'s window branch: what the register `0x9810004c` is, and the mapper's
+   flush listed once its caller is read (6). Size: days to a week, if the register's
    role can be read (I). Payoff: low until a film sets halation.
-6. **CPU 1 for section 8's constructors**: the six constructors and the step that sets stage 8's bit, run on a CPU 1
-   of the lab's (`docs/hle-gaps.md` 4.6, 4.6.4), not by setting the bits. Size: weeks (I: the lab runs no CPU 1).
-   Payoff: v0.26.2's and v0.27's power-on load; S-STAGE9 and S-SECLOADED's bits 8 and 9 in the camera's order.
+6. **CPU 1 for section 8's constructors**: the six constructors and the step that sets stage 8's bit, run on a CPU 1 of
+   the lab's, not by setting the bits. **Done 2026-12-23** (`docs/hle-gaps/4.6.md` 4.6.27): v0.26.2's and v0.27's
+   power-on load runs (4.2).
 7. **The boot order of sections** on E147: copy sections as the loader does, at its point in the boot, so code that
-   calls a later section early faults; sections 9 and 10 absent until stages 7 and 8 (2.2, `docs/hle-gaps.md` 4.6.4,
+   calls a later section early faults; sections 9 and 10 absent until stages 7 and 8 (2.2, `docs/hle-gaps/4.6.md` 4.6.4,
    FIDELITY 7.18). Size: weeks (it is CPU 2's boot job, and section 10's copy waits on 7). Payoff: the v0.20-t1 class of
    boot loop.
 8. **The still capture through development** to a recording image processor, compared with their camera logs. Size:
    months. Payoff: the largest: their looks on the camera's job, grain and halation, and every capture-path crash in
-   section 3. It splits (4.6, `docs/hle-gaps.md` 4.3.13's revised plan): TAKE's fills (1 above), S-RAWFRAME,
+   section 3. It splits (4.6, `docs/hle-gaps/4.3a.md` 4.3.13's revised plan): TAKE's fills (1 above), S-RAWFRAME,
    TAKE_EXPOSE's still request and TAKE's still states (1-2 weeks), the white balance gains (days after them) and the
    image library's parameter set and run natively up to the pipeline unit's request (weeks), which runs every data hook
    on the camera's job; then a model of the pipeline unit, which the firmware gives no evidence for and which would be a
    declared stand-in (months).
-9. **The K3000 wheel plane** (`docs/hle-gaps.md` 4.12). Size: weeks. Payoff: the OM-3's colour wheel, theirs and
+9. **The K3000 wheel plane** (`docs/hle-gaps/4.12.md` 4.12). Size: weeks. Payoff: the OM-3's colour wheel, theirs and
    stock.
 
 Leads for upstream, not sent (nothing has been posted to them): two places of their `research/NOTES.md`
 differ from their source and from the stock code (the ft1 paragraph and the 7-byte block, 4.6), and `hl_run`'s header
 comment says two allocations where the code makes three.
+
+## 8. Upstream since `0b1d5cb`: v0.29.2 to v0.30.3 (2026-11-17)
+
+How it was read: the read-only clone was fast-forwarded to `78a809e` (main, 2026-11-17), 204 commits after `0b1d5cb`,
+with eight new release folders (v0.29.2 to v0.30.3; the tag `v0.30.4-alpha` has none). Read as data: the release
+folders and their `NOTES.md`, `docs/DEVELOPER_NOTES.md`, `docs/FORMATS.md`, `research/NOTES.md` (2,026 lines added),
+the new `research/TESTING.md`, `research/BUTTONS.md`, `firmware/build.py` and their new test suite (`tools/test/`).
+Their firmware facts were checked on our pinned E147 block with `tools/mn10300dis.sh` and small read-only scripts, and
+in lab sessions on base `19befb74` (stock, and their releases' `patch.json`, through `bin/session.mjs`). Their
+addresses are given in E147 notation (theirs - `0x10021020`, "Addresses" above). Nothing of theirs is committed: the
+pins are digests and observations, and the scripts that read their `build.py` and our container stayed outside the
+tree.
+
+### 8.1 What changed upstream
+
+| Release | What (their notes) | Runs / bytes changed | New hook sites (E147) |
+|---|---|---|---|
+| v0.29.2 | custom modes C1..C5 keep their own films (#41): a record `OM3C` at store M + `0x3B000`; the switch runs at the settings manager's write of setting 1440; Assign and Recall through the settings facade's entries 18 and 20 | 159 / 324,781 | none (two facade words) |
+| v0.29.3 | the Delete button takes any Fn function (#37): copies of the key table and the full-button list one entry longer | 175 / 327,667 | `0x51098ff5` (their `0x610ba015`), the state block walk's end |
+| v0.29.4 | Picture Mode stars and a save on leaving it (#45, #46), a film's Custom WB Kelvin written to setting 1632 too (#48) | 175 / 327,352 | none |
+| v0.29.5 | per-mode settings: record `OM3S` at M + `0x3D000`; Assign > Reset through the facade's entry 19 | 175 / 342,144 | none (one facade word) |
+| v0.30 | Color Mix (a 3 x 3 matrix per film at the camera's colour-matrix call) and RGB curves (record `OM3R` at M + `0x3B100`, the engine in their tone hook), both photos only; `CURVES.BIN` kept at M + `0x3BE20`; the films loaded from M at the GUI's first state change, before any half press (their PR #56); the live mode-dial turn fix (#54); a new Picture Mode row order; a code tail `.ext13` at `0x60fac000..0x60fbc000` and section 6's end word raised to `0x60fb5000` (v0.29's `0x60fa3000`) | 189 / 391,637 | `0x504f383a` (`0x6051485a`, the matrix's row scaling), `0x511a19a2` and `0x511a194f` (`0x611c29c2`, `0x611c296f`: INFO and the held-OK reset in Picture Mode) |
+| v0.30.1 | the bottom bar's one-frame flash on leaving a grid row (#66) | 190 / 391,675 | `0x511af57c` (`0x611d059c`), the Picture Mode update's end |
+| v0.30.2 | no Glow / Halation on a shot's small extra developments, such as the review picture (#65) | 190 / 391,738 | none |
+| v0.30.3 | a faster halation pass with a longer fade; the debug log written at releases only | 190 / 394,968 | none |
+
+So v0.30.3 has 44 hook sites (v0.29.1: 39). The stock bytes at all 44, and the `0xff` of all 13 code tails including
+`.ext13`, match our block (X, read from their `build.py` as text, as 2.8 did), and the five facade words these
+releases add to their re-pointed words (entries 18, 19 and 20 and two of the RGB page's) hold the stock targets they
+assert (X). Their test suite now drives the public om-emu at a pinned commit
+(`tools/emulator/om-emu.pin`: `0819080`, 2026-11-14, with a weekly check that reruns the suite at the pin and at
+upstream's newest): `bin/card.mjs` for its cards, `bin/session.mjs --main ... --loaded auto` for the patch audit, and
+their own driver `session_ed1.mjs` for the other tests, which pokes memory where the lab cannot reach a camera state
+and says so per test (`research/TESTING.md`). Their notebook's camera results are their report; its emulator results
+came from om-emu at `0819080` or from their driver.
+
+### 8.2 The new releases in the lab (X)
+
+Each release was pinned with `--pin` and the v0.29.1 flow (films, the second session on a blank card, the no-card
+part), plus two observations added to the flow for these releases: `early`, their state word `0x62b4dd16` 1.5 s after
+the restart, before any half press; and `curves`, the 8 bytes at M + `0x3BE20` (`0x6295c520`; M's RAM image
+`0x62920700`, 2.5) after the first S1. All eight open under the loaded-ranges mode with v0.29.1's audit (`hooks` none,
+`ported` GET_STRING and the end word `sections.ends[5]`, `unloaded` 0, `tasks` none), read the copied mask `0x3ff`,
+load the films at the first half press, name FILM 1, 2 and 20 `Portra 400`, `Portra 160` and `Natura 1600`, write
+`FILM 2 Portra 160` and the photo code prefix `Caduceus FILM 2 Portra 160 om3.1.` into the S2 picture, keep the film
+over a power cycle on a blank card and load it with no card, with no poke. v0.29.2 to v0.29.5 read 0 at `early` and
+zeros at `curves`. v0.30 to v0.30.3 read their state word set at `early` (the films loaded from M before any half
+press, and no task started: their load runs in the GUI task) and `4f4d334b 0100 b001` at `curves` (`OM3K`, version 1,
+length 432: the card's `CURVES.BIN` kept in M, as their `docs/FORMATS.md` says). The card keeps only the files put on
+it. 52 to 59 s each, three at once.
+
+What the flow cannot show for these releases: the custom-mode, Delete, Color Mix and RGB-curve features (no flow turns
+the mode dial, presses Delete or sets a mix or a curve, and a mix or a curve changes only the development the lab
+stands in for, 4.4), the #65 fix (the lab makes one development a shot), and the faster halation (`hl_run` is checked
+by calls on v0.29 and v0.29.1, 4.6; v0.30.3's output differs from theirs before on purpose, their h8).
+
+Three of their statements about om-emu were re-checked here (stock E147 or v0.30.3, `bin/session.mjs`, X):
+
+- "The emulator's stand-in card truncates a file the camera's `fopen` with `w` does not" (`research/TESTING.md`): not
+  so here. With a 20,000-byte `OM3MOD/CADLOG.TXT` and `DEBUG.TXT` on the card, three half presses on v0.30.3 leave
+  the file at 20,000 bytes, its first 9,216 bytes their report and the rest the old bytes, as on their camera. The lab
+  runs the firmware's own file system on the card (S-SDCARD).
+- "The debugger's getter call times out for 134 ids (111, 901, 1578 among them)": not reproduced.
+  `call:0x503cf0f1:d0=ID` returns at once for 111, 901, 1578, 6, 1632, 1699 and 4000 (`0x36`, `0x36`, 0, 0, 5400,
+  `0x800`, `0x800` on a blank camera).
+- "300 quick presses of right in the film list kill the node process at about 1.4 GB": not with `bin/session.mjs`.
+  300 `right` tokens in v0.30.3's Picture Mode list run in 185 s with a peak of 1.1 GB and exit 0, the page still
+  open. Their run used their own driver; their camera's reboot on that scroll (#72) is not reproduced in either.
+
+Their notebook's "om-emu takes no photo (`s2` and `hold:s2` change nothing)" does not hold for `bin/session.mjs`:
+every pin above takes the S2 picture off the card with their photo code in it.
+
+### 8.3 What in their recent work is useful to om-emu
+
+"Theirs" marks a fact read from their notes and not checked here.
+
+| Item | Their source | Our doc | Tag here |
+|---|---|---|---|
+| **The firmware's setting names.** Container block 2 (the large-data block, load `0x458c0000`, which the lab does not load) holds 52-byte names at body offset `0x28803f0` whose index is the setting id: 2,343 `MODE_*` names on E147 (ids 0 to 2342, `MODE_DRIVE` to `MODE_LABEL_PLAT_END`), then other name groups whose ids are not checked. E146's block 2 has the table at the same offset (2,226 names), E143's at `0x28c03f0` (2,205), with other ids (E143's 897 is `MODE_COLORTONE_DIAL_NEUTRAL`), so a name is per body. Names that settle or check our docs: 9 `MODE_WB`, 24 `MODE_EXPOSE`, 44 `MODE_MOVIE` (the application's movie mode, `docs/hle-gaps/4.1.md` 4.1.13, I until now), 50..53 `MODE_CUSTOM_SW_7..10` (the arrows, section 3), 111 `MODE_COLORTONE`, 534 `MODE_LEVER_SWITCH_TYPE`, 1578 `MODE_WB_STILL`, 1632 `MODE_CUSTOM_WB_KELVIN_1_STILL`, 2188 `MODE_ACTION_DIAL` | NOTES "Film WB: Custom WB Kelvin lost" ("decoded block 02, 52-byte names from 0x28803f0") | `docs/om1-settings-spec.md` section 10 (since 2026-11-17: the table found by its form on nine of the 19 bodies, the ids the docs cite named); the tools read it from the user's firmware at run time: the debug API's `setting` op, `bin/session.mjs`'s `setting:NAME` and `expect:setting:` (`emu/README.md` "The debug API", "Scripted sessions") | X (read from our `.BIN` files: E143, E146, E147; the rule on all 19) |
+| **The Creative Dial's families by name** (2.7): 897 `MODE_COLORTONE_DIAL`, 898 `..._NEUTRAL`, 899 `..._ART`, 900 `..._COLOR_CREATOR`, 901 `..._COLOR_CREATOR_2`, 902 `..._NON`, 988 `..._MONOCHROME_CREATOR`. So 898, which the power-on routine sets for dial value 3, is the standard picture modes' family, not "none" (their #65 notes log 898 at "the standard position (Vivid)", their report). COLOR's 18 film settings are `MODE_COLOR_CREATOR_2_*` (908 `..._CONTRAST_SET1`, 976..978 `..._TONE_CONTROL_HIGH / MIDDLE / LOW_SET1`, 928 `..._VIVID_SET1_1`) | NOTES "Issue #65"; the table above | 2.7 (corrected there) | X (names); their report (positions) |
+| **The mode dial and the shooting-mode code.** E147's positions in the lab are 0 S, 1 A, 2 P, 3..7 C5..C1, 8 B, 9 M. The settings object every manager call passes (a0; its byte +24 at `0x6242c3e8` in the lab, the address their notes give) holds the code of the firmware's mode-dial table: S 3, A 2, P 1, C5 `0x3f`, C4 `0x38`, C3 `0x37`, C2 `0x36`, C1 `0x35`, B `0x3e`, M 4, and 10 at the still / movie switch's positions 0 and 1. Setting 24 reads S 5, A 4, P 3, M 6, B 6 and 3 at each custom position of a blank camera; the dial's position index is the byte `0xa32d9d0c`. Their "C1..C5 = 53..57" holds for C1 to C4; C5 is `0x3f`, which the firmware's table names `MY_MODE5` (`src/fw/ports.mjs` E147 `mode_dial`, D): a lead for their mode grouping | NOTES "Custom modes and films", k2..k5, "Debug log dl8" | `src/fw/ports.mjs` mode dial names; `docs/hle-gaps/4.1.md` 4.1.13 | X (lab, stock E147) |
+| **The still / movie switch's positions.** The byte `0xa32d9d0d` is the position (0, 1, 2), 0 and 1 both give mode code 10, and setting 2188, `MODE_ACTION_DIAL`, is written 2 at 0 and 1 at 1. Their notes take 0 as S&Q and 1 as movie, which answers section 6's question by name; since 2026-12-13 the firmware's own names settle it: its API_ACTION_DIAL table names the levels 3, 2, 1 SQ, MOVIE, STILL, and 2188's readers take MODE_IMAGE_QUALITY_MOVIE_SQ at 2 (`docs/hle-gaps/4.1.md` 4.1.46) | NOTES "Custom modes ... k2", "Per-mode settings p1" | `docs/hle-gaps/4.1.md` 4.1.13, 4.1.46; section 6 | X (byte, code, 2188); D (the names, 2188's readers) |
+| **Setting ids by role** (their debug log dl9, found by walking the Super Control Panel, whose cursor setting 261 `MODE_SUPER_CONTROL_PANEL_CURSOR` takes the item's id): 24 mode, 1699 shutter and 1697 aperture as set (APEX x 256), 6 ISO (0 Auto, else Sv x 256), 2 exposure compensation, 85 AF target, 289 AF mode, 1712 subject detection, 16 / 17 flash and its compensation, 1 metering, 269 aspect, 157 stabiliser, 861 still quality, 2236 movie quality, 3265 drive; 1880..1883 Save Settings of C1..C4 (`MODE_AUTO_SET_MYSET1..4`), where their 1884 for C5 is `MODE_LOCK_SHOULDER_BUTTON` and C5's is 2176 `MODE_AUTO_SET_MYSET5` (E147's table, X); 570 and 1276 Button Function settings of a button the OM-3 lacks (`MODE_CUSTOM_SW_5`, `MODE_MOVIE_CUSTOM_SW_5`); 4000 / 4001 the exposure the AE worked out (their reading; past the table's `MODE_*` range, and 4000 reads `0x800` as 1699 does on a blank lab camera) | NOTES "Debug log dl9"; `research/BUTTONS.md` | `docs/om1-settings-spec.md` | X (the names given); theirs (the roles) |
+| **The GUI state word** `0x62ce5864` (u16, child << 8 \| parent; parents 1 COMMON, 2 REC, 3 / 11 menus, 4 MENU_LV with child 0x18 Picture Mode, 5..7 playback, 12 edit), whose address the firmware loads at `0x510dbf61` (`0x610fcf81`) and keeps in `0x603713a4`, our `menu.caller` fact | NOTES "Debug log dl9" | `src/fw/ports.mjs` E147 `menu` | X (the load is the block's only reference to the word, a scan); theirs (the codes) |
+| **The key path for a key with no record** (Delete, keycode 14, `API_DEL_KEY`, events `0x01000026..29`): the event-to-keycode table `0x512d20e0`; the 28-record key table `0x512d0ec8`, whose only references are the imm32 at `0x510620b4`, `0x5106212f` and `0x510621a6`; the dispatcher `0x51062002` (E143's `0x5104bc84`, already ported); the state machine's walk `0x51098fbb` and lookup `0x5109dcc0` (the current state's block, its parent's, then the global block `0x51318060`); the states 0x5100 stills live view, 0x5300 movie live view, 0x57xx playback, 0x5900..0x593e bracketing, 0x5a02 AF-ON held | NOTES "Delete button remap (#37)", steps 1 to 3 | section 7's follow-up 3 (E147's ISO and Fn-type keys) | X (the three references, a scan); theirs (the rest) |
+| **The colour-matrix stage.** The stage list `0x504f8694` calls `0x504f3782` (frame 84) at `0x504f86d6`, before its call of the RGB gamma stage at `0x504f86dd`; a second caller is at `0x504f96db`, and the function's row scaling is its call of `0x504f34cf` at `0x504f383a` (their Color Mix hook). Theirs: `0x504f3270` multiplies two 3 x 3 matrices (A x B, A acting after B); a COLOR request takes the default branch with R+1587 and R+1923 zero; R+1587 1 or 2 multiplies the table at run-time `0x606ad348`; the camera's live view and movie jobs go through the same caller (their camera result) | NOTES "Colour mix per film: engine and probe m1", "Colour mix: the Mix row" | `docs/hle-gaps/4.3a.md` 4.3.12 "E147's stage list and its job", which names the second call and not the first | D (the calls); theirs (the matrices) |
+| **A shot's developments by job type.** `0x50534b38` (`0x60555b58`) maps the request's capture kind (u16 at +186): `0x2001` and `0x2006` give type `0x110` or `0x120` unless `0x50538ca2` answers 1 (then `0x1000`), `0x1008` and `0x1006` give 0, any other kind `0x1000`, the saved photo (D). Whether `0x10` or `0x20` comes from the request's u16 at +198 (2 gives `0x20`), not from the kind as their note has it (D). Theirs, through Caduceus for the E-P7: the camera clears an Art Filter job's multi-pass flags `0x40` and `0x80` for types `0x1xx` and `0x4x`, the shot's small extra developments (the review picture and the embedded preview among them), and their #65 freeze came from those developments carrying the Soft Focus flag. The lab makes one development a shot (S-JPEGENC) | NOTES "Reboot when resetting many films ...", DEVELOPER_NOTES "v0.30.2 release" | `docs/hle-gaps/4.3a.md` 4.3.12, 4.3.13; 4.6 here | D (the mapper); theirs (which development each type is) |
+| **The settings manager's path** (theirs): the manager `0x50b9426f` (`0x60bb528f`), its writer tail `0x50ac91be`, the change notifier `0x500424f9`, which only a real change reaches, and the picture-mode message `0x503f9ff9` with 111, sent for ids 111, 897..901 and 988 whatever the value. The facade's vtable entries 18, 19 and 20 are a custom mode's Assign, Reset and Recall (their trace): the words at `0x50e3649c`, `0x50e364a0` and `0x50e364a4` hold `0x50b6662c`, `0x50b65a8f` and `0x50b661d3` | NOTES "RGB curves: live view refresh", "Custom modes ... k2", "k6", "Per-mode settings p1" | `docs/om1-settings-spec.md` | X (the words); theirs (the roles) |
+| **Interrupts masked, counted.** The firmware's lock `0x50054f53` with d0 = 0 sets the PSW's interrupt mask to 0 (4.6). Counting the instructions run between lock and unlock found a save running 212,851 instructions masked, their likeliest cause of one camera freeze; packing before the lock cut it to 10,062, and the camera test then passed | NOTES "Per-film R / G / B tone curves", tests 3 and 2b | 4.4 here ("Timing, the watchdog and the cache") | theirs (I for the cause) |
+| **Pictures where the OSD engine reads them** (their report): a picture descriptor of theirs pointing into a code tail (`0x60f9....`, cached) blanked the rest of the camera's menu, while every picture the camera has shown points into the heap (`0xa2......`); the lab drew both | NOTES "Issue #64 ... Pictures live in the heap" | 4.4 here ("Timing, the watchdog and the cache") | theirs; I (a cache or bus path the lab does not model) |
+
+Where the lab and the camera differ by their camera logs (their report; the lab side X where tagged), none of which
+this round explains:
+
+- **A live mode-dial turn** closes twice on the camera, setting 1440 written each time: first with the mode code 0
+  (their log shows `0xC0` plus the raw dial position) and only then with the mode's code. The lab writes the final
+  code at once. **At the first GUI look after a power-on** the camera's code reads 0, the lab's the mode's (P 1).
+  **At B** the camera reads 0 (their logs, a power-on in B among them), the lab `0x3e` (X), the firmware's own
+  table's code for B. Who writes the settings object's +24, and when, is not read here (?). Their #54 fix and its
+  test poke the camera's in-between state into the lab (`research/emulator/issue54_sim.py`, `research/TESTING.md`).
+- **The GUI's idle events**: their k3 log has the camera's GUI task get no event after a power-on until a key, where
+  the lab's gets one about every 200 ms (their reading, I).
+- **A frame between a hook and the update's publish** (#66): the camera showed one frame with the old row's bar; the
+  lab composes the screen after the update returns, so it never shows it (their MMIO trace; I for the camera).
+- **The camera's start writes** (their bp1 probe on the camera): task 167 writes 15258, 15319 twice, 15313, 897 and
+  2188 before the GUI's first state change, and 897 twice more before any key. Their notes give other task ids for
+  the same roles in the lab (165, 168); not compared here (?).
+- **Setting 1440, `MODE_PLAY_MEDIA_SLOT_TRANSITION`**, is what their custom-mode switch takes as the end of every
+  mode-dial change (written then and not at a half press, their lab trace). Its name says something else; what it
+  means is not read (?).
+
+Contradictions with om-emu's docs: one. Section 2.7 called the Creative Dial family 898 "none"; the firmware names it
+`MODE_COLORTONE_DIAL_NEUTRAL`, the standard picture modes (corrected there). Nothing else read contradicts this note,
+`docs/hle-gaps.md` or the FIDELITY notes; three of their statements about the lab do not hold today (8.2).
+
+### 8.4 What om-emu should adopt or verify, ranked
+
+1. **The setting names** (8.3's first row): read container block 2's table on E143, E146 and E147 (the offset found
+   by its first names, never assumed from a length) and give a name beside each id in the debug API, in `call:`
+   results on the settings getter and in the docs. Size: a day (I). Payoff: every settings-level finding in
+   `docs/hle-gaps.md` and `docs/om1-settings-spec.md` checkable by name; 44's role is settled by it already.
+2. **The mode change's order** (8.3, the first difference): read the writer of the settings object's mode byte and the
+   writes around setting 1440 on E147, to say whether the camera's code 0 at a live turn, at the first look and at B
+   is a step the lab skips (a lab defect) or a state the lab cannot reach without an input it lacks. Size: days (I).
+   Payoff: their #54 class of bug shown by the lab, and their test's poke dropped.
+3. **A count of instructions run with interrupts masked**, per step in the session record (the lock's PSW write to
+   the unlock), with the longest window named. Size: a day (I). Payoff: their test-3 freeze class flagged before the
+   camera; a stock baseline first, since the lab cannot say how long is too long. (Done 2026-12-24: `--mask-report` of
+   `bin/session.mjs`, emu/README.md "Interrupts masked". The stock baseline is 181,547 instructions on E143 and 185,856
+   on E147 at the bring-up, and below 3,000 in a step after it, X.)
+4. **The shot's extra developments** (job types `0x110` / `0x120`) in `docs/hle-gaps/4.3a.md` 4.3.12's map of the still
+   path: where E147 requests them and which is the review picture and which the embedded preview (D). Size: days (I).
+   Payoff: their #65 class (an effect reaching the small developments) visible once the image library runs (4.6,
+   list 3).
+5. **The key path for a key with no record** (8.3) feeds section 7's follow-up 3: the same walk decides E147's ISO and
+   Fn-type keys in the lab. No work beyond that follow-up.
+
+Not taken: their RGB-curve, Color Mix and halation models (their code against their model, as 4.6 already does for
+three hooks), their spektrafilm analysis (nothing of it reaches the camera), LookLab, and their camera-only results as
+evidence beyond saying they exist.
+
+### 8.5 The regression run on this round
+
+`OM_CADUCEUS=$C OM_EMU_MODEL=E147 node emu/test/test_caduceus.mjs` on `78a809e`, three at once (X, 2026-11-17): the
+pin units 7 of 7, the releases 60 of 60, all 27 folders from v0.16 to v0.30.3 as pinned, 35 to 39 s each to v0.28
+and 52 to 54 s each from v0.29-beta on (the no-card part), the section-6 control and the bent-pin control as before.
+The flow's two new observations (`early`, `curves`) are taken only where a pin's flow asks for them, so the 19 older
+pins stand as they were. To pin the next release: `--pin vX --flow` with v0.30.3's flow (its row in
+`emu/test/fixtures/caduceus-releases.json`).
+
+## 9. Upstream since `78a809e`: v0.30.4-alpha to v0.40.2 (2026-11-22)
+
+How it was read: no checkout. The eight releases' assets (`patch.json`, `LOOKS.BIN`, `CURVES.BIN`) were fetched with
+`gh release download` into `~/.om-emu/thirdparty/caduceus-om3/<tag>/`, outside the tree, each checked against the
+sha256 GitHub lists for the asset, and run with `OM_CADUCEUS` pointing at a folder whose `releases/<tag>` link to
+them (the layout `test_caduceus.mjs` reads). The same files in upstream's `releases/` folders on main at `f3b84dc`
+(2026-11-22) have the same sha256, except that the five pre-release folders (v0.30.4-alpha, v0.40-alpha, -beta,
+-beta2, -beta3) hold no `CURVES.BIN`, while their release assets do, byte for byte v0.30.3's. Their pins therefore put
+v0.30.3's `CURVES.BIN` on the card, so a checkout and the asset folder give the same run. Their release notes (the
+GitHub release text, the same as the folder's `NOTES.md`) were read as data. Nothing of theirs is committed.
+
+| Release | What (their notes) | Runs / bytes changed |
+|---|---|---|
+| v0.30.4-alpha | the fast film switch reboot fixed (#72: which film each COLOR holds written once on leaving the list, not at every step), the colour wheel's page labels (#64, #70), looks kept out of video and S&Q (#68, #73) | 190 / 404,172 |
+| v0.40-alpha | crop modes (Image Aspect 5:4, XPan 65:24, 21:9), a white Border row, their own film grain with a Grain Size row, start-up safety checks, Picture Mode open 30 s (#75, #76) | 305 / 427,348 |
+| v0.40-beta | crops kept at switch-on (#83), frame lines at the crop, looks in live view per dial click, black borders, 14 screen-info rows | 317 / 442,187 |
+| v0.40-beta2 | three more screen-info rows; the Firmware Version screen's Caduceus line | 317 / 442,444 |
+| v0.40-beta3 | the debug log saved in the background (#85), Halation's shorter fade paused at the half press, a new `LOOKS.BIN` in custom modes (#86) | 317 / 445,440 |
+| v0.40 | v0.40-beta3's firmware under its release name | 317 / 445,441 |
+| v0.40.1 | round film grain; a film's WB Compensation set as the camera's own (#88) | 317 / 446,991 |
+| v0.40.2 | colour grain made on every row, less red-green, faster | 317 / 447,415 |
+
+**In the lab (X, base `6b111c6b`).** Each was pinned with `--pin` and v0.30.3's flow, and every one passes it as
+v0.30.3 does: the open under the loaded-ranges mode with no unloaded patched range, the copied mask `0x3ff`, the films
+loaded before any half press (`early`) and at the first S1, `OM3K` version 1 length 432 kept in store M (`curves`),
+FILM 1, 2 and 20 named `Portra 400`, `Portra 160` and `Natura 1600`, `FILM 2 Portra 160` and the photo code prefix
+in S2's picture, the film kept over a power cycle on a blank card and with no card, no poke. One observation changes,
+from v0.40-alpha on: the audit's `ported` gains `0x50040163` (E143 `0x5003f5dd`, the settings store's save,
+`src/lab/menu.mjs` S-NVRAM), whose first 8 bytes their patch turns into a jump to their own code. Which of their
+features that hook serves is not read here. 53 to 65 s each, three at once. So nothing breaks in this range: the flow
+sees no regression in their builds and hits no lab limit.
+
+What the flow cannot show for these releases: every feature this range adds (no flow sets an Image Aspect, a Border,
+a grain level, a screen-info row or a WB Compensation, or opens the Firmware Version page), and the two camera faults
+it fixes: #72's reboot (not reproduced by the lab, 8.2) and #85's wait behind the card (the lab has no card timing,
+4.4). The v0.40.3-beta pre-releases (one of them, beta2, boot-looped on the camera and was withdrawn) have no folder
+on main at `f3b84dc` and are not pinned.
+
+**Their `research/TESTING.md` at `f3b84dc`, against om-emu today.** Two of its statements about the lab are out of
+date. They are noted here and not sent upstream:
+
+- "The camera's `fopen` with `"w"` does not truncate a file. The emulator's stand-in card does." (its card file
+  system limit): not so since 8.2. The lab runs the firmware's own file system on the card (S-SDCARD), and a longer
+  `CADLOG.TXT` keeps its old tail as on their camera (X, 2026-11-17).
+- Their boots run through their own `session_ed1.mjs` "because it can set the photo/video switch", and moving them to
+  `session.mjs` waits "once it can set the photo/video switch". `bin/session.mjs` has had the switch since 2026-11-14
+  (`f054851b`; their pin `0819080` already has it in `bin/session.mjs` and `src/lab/play.mjs`): `switch:still_movie=K` moves it to position K (0..2) during a run, and
+  the position is carried over the power lever's off (S-NVRAM). `test_smswitch.mjs` checks both (E147, 14 of 14, X
+  on this base).
+
+To pin the next release: `--pin vX --flow` with v0.40.2's flow (its row in `emu/test/fixtures/caduceus-releases.json`).

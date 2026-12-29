@@ -1,9 +1,11 @@
 // OM-1 OSD draw engine (MMIO 0x9BC00000), strict model, and its lab debug window 0x8E000000.
 // Commands run synchronously inside the CPU store to the start register; their host time is counted as
 // engine time (machine stats.engineMs).
-import { BUS, K_MMIO, K_ROMD, addRegion, allocWindow, buf, U8, ctx } from '../core/mem.mjs';
+import { BUS, K_MMIO, K_ROMD, addRegion, allocWindow, buf, ctx } from '../core/mem.mjs';
 import { IRQ_OSD_ENGINE } from './intc.mjs';
 import { BOARD } from '../fw/board.mjs';
+import { hex8Digits } from '../util/hex.mjs';
+import { u32 as le32 } from '../util/bytes.mjs';
 
 // the model's engine (src/fw/board.mjs; E144: base 0x9c100000, registers 0x00..0x50 only, the list base a byte
 // address, 16 guard slots: the first 8 at 0x040, the rest at 0x8000)
@@ -14,7 +16,7 @@ const BE = BOARD.engine, ENC2 = BE.enc === 2;
 const hiDst = (w0, at) => (ENC2 ? (w0 & 0x60000000) : ((w0 >>> at) & 7) << 29) >>> 0;
 const hiSrc = (w0) => (ENC2 ? ((w0 >>> 26) & 3) << 29 : ((w0 >>> 24) & 7) << 29) >>> 0;
 const bus = (a) => (ENC2 ? (a | 0x80000000) : a) >>> 0;
-export const ENGINE_BASE = BE.base, ENGINE_SIZE = 0x1000, DEBUG_BASE = 0x8E000000, DEBUG_SIZE = 0x10000;
+const ENGINE_BASE = BE.base, ENGINE_SIZE = 0x1000, DEBUG_BASE = 0x8E000000, DEBUG_SIZE = 0x10000;
 const E = { REG_UNKNOWN: 1, REG_READ_UNUSED: 2, START_MODE: 3, TRIGGER: 4, FIFO_OVERFLOW: 5, LIST_NO_END: 6,
   OPCODE_UNKNOWN: 7, OPCODE_UNMODELED: 8, WORD_BITS: 9, DEPTH: 10, COLOR_HIGH: 11, SIZE_4096: 12, DMA_RANGE: 13,
   GUARD: 14, COPY_OVERLAP: 15, BMP_FORMAT: 16, BMP_SCALE: 17, BMP_LUT: 18, BMP_TOKEN: 19, BMP_TRANSPARENCY: 20,
@@ -26,7 +28,6 @@ const D = { MAGIC: 0x000, VERSION: 0x004, ERR_TOTAL: 0x008, IRQ_LINE: 0x00C, STA
   KEY_MODE: 0x030, KEY_HITS: 0x034, GUARD: 0x040, GUARDS: BE.guards, GUARD_HI: 0x8000, ERR_RING: 0x100, ERR_SLOTS: 64, EXEC_LOG: 0x1000,
   EXEC_SLOTS: 256 };
 const FIFO_SOURCE = 0xF1F0, LIST_LIMIT = 0x10000, END_WORD = 0xff;
-const hex8 = (v) => (v >>> 0).toString(16).padStart(8, '0');
 
 export class Engine {
   constructor(machine, bus, intc) {
@@ -36,6 +37,8 @@ export class Engine {
     this.fifo = new Uint32Array(32); this.fifoCount = 0;
     this.lut = new Uint8Array(256); this.lutValid = false;
     this.failArg = 0; this.failValue = 0;
+    this.unguarded = false;               // a boot's engine: no guard slots, which are the lab's (docs/hle-gaps/4.6.md 4.6.40)
+    this.eager = true;                    // A-ENGLIST (runList); false, a test's control: each command read as it is run
     this.wraps = 0;                       // runs drawn across a row end (A-BMPWRAP)
     this.failures = {};                   // error name -> count since the machine was made (the debug window's ring is cleared)
     const off = allocWindow(DEBUG_SIZE);
@@ -57,16 +60,16 @@ export class Engine {
     for (let i = 0; i < 8; i++) this.dset(slot + 4 * i, rec[i]);
     this.dset(D.ERR_TOTAL, total + 1);
     this.failures[NAMES[code]] = (this.failures[NAMES[code]] ?? 0) + 1;
-    let line = `om-emu: osd-engine ERROR ${NAMES[code]} pc 0x${hex8(pc)} arg 0x${hex8(arg)} value 0x${hex8(value)} words`;
-    for (let i = 0; i < n; i++) line += ' ' + hex8(words[i]);
+    let line = `om-emu: osd-engine ERROR ${NAMES[code]} pc 0x${hex8Digits(pc)} arg 0x${hex8Digits(arg)} value 0x${hex8Digits(value)} words`;
+    for (let i = 0; i < n; i++) line += ' ' + hex8Digits(words[i]);
     this.m.stderr(line);
   }
   recordExec(source, w, n, result) {
     const total = this.dget(D.EXEC_TOTAL), slot = D.EXEC_LOG + (total % D.EXEC_SLOTS) * 64;
-    const rec = new Uint32Array(16);
-    rec[0] = total; rec[1] = source; rec[2] = n; rec[3] = result;
-    for (let i = 0; i < 9 && i < n; i++) rec[4 + i] = w[i];
-    for (let i = 0; i < 16; i++) this.dset(slot + 4 * i, rec[i]);
+    this.dset(slot, total); this.dset(slot + 4, source); this.dset(slot + 8, n); this.dset(slot + 12, result);
+    const k = n < 9 ? n : 9;
+    for (let i = 0; i < k; i++) this.dset(slot + 16 + 4 * i, w[i]);
+    for (let i = 4 + k; i < 16; i++) this.dset(slot + 4 * i, 0);
     this.dset(D.EXEC_TOTAL, total + 1);
   }
   fail(code, arg, value) { this.failArg = arg >>> 0; this.failValue = value >>> 0; return code; }
@@ -77,7 +80,10 @@ export class Engine {
     this.intc.setLine(IRQ_OSD_ENGINE, line);
   }
   // ---- bus master
+  // Whether a command's rectangle lies in one of the lab's guard slots. Without them (unguarded) the whole of the bus
+  // is open to it; what a slot also ensures, that a rectangle's rows do not overlap, still holds: the commands rest on it
   guarded(addr, stride, w, h) {
+    if (this.unguarded) return h === 1 || w <= stride;
     addr >>>= 0;
     for (let g = 0; g < D.GUARDS; g++) {
       const off = g < 8 ? D.GUARD + 16 * g : D.GUARD_HI + 16 * (g - 8);
@@ -92,8 +98,9 @@ export class Engine {
   cmdFill(w) {
     const extra = (w[0] & ~(0xFFFF | 1 << 16 | 1 << 17 | 1 << 20 | (ENC2 ? 3 << 29 : 7 << 24))) >>> 0;
     if (extra) return this.fail(E.WORD_BITS, 0, extra);
-    if (w[3] & (1 << 22)) return this.fail(E.WORD_BITS, 3, w[3]);
     const depth = (w[0] >>> 8) & 0xff;
+    if (depth === 5 && !ENC2) return this.cmdFill32(w);
+    if (w[3] & (1 << 22)) return this.fail(E.WORD_BITS, 3, w[3]);
     if (depth !== 3 || (w[2] & 7)) return this.fail(E.DEPTH, depth, w[2] & 7);
     if (w[1] > 0xff) return this.fail(E.COLOR_HIGH, 0, w[1]);
     const wm1 = sizeM1(w[3] >>> 11, w[0], 17), hm1 = sizeM1(w[3], w[0], 16);
@@ -104,6 +111,23 @@ export class Engine {
     if (!this.guarded(dst, stride, width, height)) return this.fail(E.GUARD, dst, stride);
     if (!this.bus.span(dst, rectSpan(stride, width, height))) return this.fail(E.DMA_RANGE, dst, stride);
     const row = new Uint8Array(width).fill(w[1]);
+    for (let y = 0; y < height; y++) this.bus.write(dst + y * stride, row);
+    return 0;
+  }
+  // The fill of depth 5, 4 bytes a pixel: the reset head clears the BSS with it (E143 0x500004c3..0x500005a8, D;
+  // docs/hle-gaps/4.6.md 4.6.40). The pitch is word 3's bits 31:22 in units of 64 bytes: the head's first list has
+  // 128 of them for 2048 pixels (D), so bit 22 is a bit of it. A pitch below the row's bytes is taken for a single
+  // row, which has no use for it (its second list, D), and refused for more
+  cmdFill32(w) {
+    if (w[0] & (1 << 16 | 1 << 17 | 1 << 20)) return this.fail(E.WORD_BITS, 0, w[0]);
+    if (w[1] !== 0) return this.fail(E.COLOR_HIGH, 0, w[1]);
+    if (w[2] & 7) return this.fail(E.DEPTH, 5, w[2] & 7);
+    const width = 4 * (((w[3] >>> 11) & 0x7ff) + 1), height = (w[3] & 0x7ff) + 1, stride = (w[3] >>> 22) << 6;
+    const dst = bus(hiDst(w[0], 24) | (w[2] >>> 3));
+    if (height > 1 && stride < width) return this.fail(E.WORD_BITS, 3, w[3]);
+    if (!this.guarded(dst, stride, width, height)) return this.fail(E.GUARD, dst, stride);
+    if (!this.bus.span(dst, rectSpan(stride, width, height))) return this.fail(E.DMA_RANGE, dst, stride);
+    const row = new Uint8Array(width);
     for (let y = 0; y < height; y++) this.bus.write(dst + y * stride, row);
     return 0;
   }
@@ -175,7 +199,13 @@ export class Engine {
     }
     const lut = (w[0] & 0x800) !== 0, inlineLut = (w[0] & 0x1000) !== 0;
     const map = new Uint8Array(256);
-    if (bits <= 8) {                      // the run-length formats' colour index goes through the inline table
+    if (bits <= 8 && !lut && !inlineLut) {
+      // a run-length bitmap with neither table: its colour index is the palette index. E137's bitmap executor
+      // 0x50bfe446 sends the 16-entry inline table only when its request carries one and otherwise sets neither bit
+      // (D); its Highlight & Shadow curve screen draws its grid (picture 0x1039, format 0x0A, 262 x 266, indices 9
+      // and 12) so, and the camera shows the grid (X, a photo). That the engine then reads the index straight is I
+      for (let i = 0; i < 256; i++) map[i] = i;
+    } else if (bits <= 8) {               // the run-length formats' colour index goes through the inline table
       if (!lut || !inlineLut) return this.fail(E.BMP_LUT, w[0], fmt);
       for (let i = 0; i < 16; i++) map[i] = w[4 + (i >> 2)] >>> (8 * (i % 4));
     } else if (inlineLut) {
@@ -195,7 +225,7 @@ export class Engine {
     const avail = Math.min(need, this.bus.left(src + 4));
     const data = new Uint8Array(avail + 8), px = new Uint8Array(total);
     let code = 0;
-    this.bus.read(src + 4, data, 0, avail);
+    this.bus.ahead(src + 4, data, 0, avail);     // up to the stream's longest; the bytes its tokens fill go to took()
     const dv = new DataView(data.buffer);
     let count = 0, pos = 0, wraps = 0;
     const mask = 2 ** bits - 1, runmask = (1 << runbits) - 1;
@@ -223,28 +253,45 @@ export class Engine {
       if (!code && perWord && used === tokens && bits * perWord < 64 && (hi >>> (bits * perWord - 32))) code = this.fail(E.BMP_TOKEN, src + 4 + pos, hi);
       pos += perWord ? 8 : 1;
     }
+    this.bus.took(src + 4, Math.min(pos, avail));
     const keyMode = this.dget(D.KEY_MODE), skipKeys = keyMode === 1, refuse = keyMode !== 1 && keyMode !== 2;
     let hit = false;
     const row = new Uint8Array(width);
-    for (let y = 0; y < lines && !hit && !code; y++) {
-      this.bus.read(dst + y * stride, row);
-      for (let x = 0; x < width; x++) {
-        const idx = px[y * width + x], v = map[idx];
-        if ((idx === 0 || v === 0) && row[x] !== v) {
-          hit = true;
-          if (refuse) code = this.fail(E.BMP_TRANSPARENCY, dst + y * stride + x, row[x]);
-          break;
+    if (skipKeys) {
+      // keys skipped: each row is read once, checked and merged in one pass (a key keeps the destination's
+      // byte). The guard holds width <= stride, so rows never overlap and a row's write cannot reach the next
+      for (let y = 0; y < lines && !code; y++) {
+        this.bus.ahead(dst + y * stride, row);
+        for (let x = 0; x < width; x++) {
+          const idx = px[y * width + x], v = map[idx];
+          if (idx === 0 || v === 0) { if (row[x] !== v) hit = true; } else row[x] = v;
+        }
+        if (!this.bus.shown) { this.bus.write(dst + y * stride, row); continue; }
+        // under --strict cache the runs apart: a key's bytes are the destination's own, the others are written over
+        for (let x = 0, e; x < width; x = e) {
+          const key = (k) => { const idx = px[y * width + k]; return idx === 0 || map[idx] === 0; }, kept = key(x);
+          for (e = x + 1; e < width && key(e) === kept; e++);
+          if (kept) this.bus.took(dst + y * stride + x, e - x); else this.bus.write(dst + y * stride + x, row, x, e - x);
         }
       }
-    }
-    if (hit) this.dinc(D.KEY_HITS);
-    for (let y = 0; y < lines && !code; y++) {
-      if (skipKeys) this.bus.read(dst + y * stride, row);
-      for (let x = 0; x < width; x++) {
-        const idx = px[y * width + x], v = map[idx];
-        if (!(skipKeys && (idx === 0 || v === 0))) row[x] = v;
+      if (hit) this.dinc(D.KEY_HITS);
+    } else {
+      for (let y = 0; y < lines && !hit && !code; y++) {
+        this.bus.ahead(dst + y * stride, row);   // the model's look at a key's old byte: every byte is written over
+        for (let x = 0; x < width; x++) {
+          const idx = px[y * width + x], v = map[idx];
+          if ((idx === 0 || v === 0) && row[x] !== v) {
+            hit = true;
+            if (refuse) code = this.fail(E.BMP_TRANSPARENCY, dst + y * stride + x, row[x]);
+            break;
+          }
+        }
       }
-      this.bus.write(dst + y * stride, row);
+      if (hit) this.dinc(D.KEY_HITS);
+      for (let y = 0; y < lines && !code; y++) {
+        for (let x = 0; x < width; x++) row[x] = map[px[y * width + x]];
+        this.bus.write(dst + y * stride, row);
+      }
     }
     if (!code) this.wraps += wraps;                // the runs A-BMPWRAP drew (the player's stand-in list)
     return code;
@@ -263,26 +310,32 @@ export class Engine {
     else this.dinc(D.CMDS_EXECUTED);
     this.recordExec(source, w, n, code);
   }
+  // A-ENGLIST (I): the engine has the whole list before it runs the first command. The reset head puts its list at the
+  // first bytes of the range that list clears (E143 0x500004c3..0x500004f5, D), whose end mark and second word the fill
+  // would otherwise have zeroed before they are read
   runList() {
-    const base = (this.regs[0x18 / 4] << BE.list_shift) >>> 0, words = new Uint32Array(9), b = new Uint8Array(36);
-    for (let off = 0; off < LIST_LIMIT;) {
+    const base = (this.regs[0x18 / 4] << BE.list_shift) >>> 0, b = new Uint8Array(36), list = [];
+    let bad = null;                       // what ends the list but its end mark: the error, recorded after its commands
+    const flush = () => { for (const [at, w] of list.splice(0)) this.execute(at, w, w.length); };
+    for (let off = 0; ;) {
+      if (off >= LIST_LIMIT) { bad = [E.LIST_NO_END, base, LIST_LIMIT, null, 0]; break; }
       const at = (base + off) >>> 0;
-      if (!this.bus.span(at, 4)) { this.recordError(E.DMA_RANGE, at, base, null, 0); return; }
+      if (!this.bus.span(at, 4)) { bad = [E.DMA_RANGE, at, base, null, 0]; break; }
       this.bus.read(at, b, 0, 4);
-      words[0] = le32(b, 0);
-      const n = commandLength(words[0]);
-      if (!n) { this.recordError(E.OPCODE_UNKNOWN, at, words[0], words, 1); return; }
-      if ((words[0] & 0xff) === 0xff) {
-        if (words[0] !== END_WORD) this.recordError(E.WORD_BITS, at, words[0], words, 1);
-        return;
+      const first = le32(b, 0), n = commandLength(first);
+      if (!n) { bad = [E.OPCODE_UNKNOWN, at, first, [first], 1]; break; }
+      if ((first & 0xff) === 0xff) {
+        if (first !== END_WORD) bad = [E.WORD_BITS, at, first, [first], 1];
+        break;
       }
-      if (off + 4 * n > LIST_LIMIT || !this.bus.span(at, 4 * n)) { this.recordError(E.DMA_RANGE, at, n, words, 1); return; }
+      if (off + 4 * n > LIST_LIMIT || !this.bus.span(at, 4 * n)) { bad = [E.DMA_RANGE, at, n, [first], 1]; break; }
       this.bus.read(at, b, 0, 4 * n);
-      for (let i = 0; i < n; i++) words[i] = le32(b, 4 * i);
-      this.execute(at, words, n);
+      list.push([at, Uint32Array.from({ length: n }, (_, i) => le32(b, 4 * i))]);
       off += 4 * n;
+      if (!this.eager) flush();
     }
-    this.recordError(E.LIST_NO_END, base, LIST_LIMIT, null, 0);
+    flush();
+    if (bad !== null) this.recordError(...bad);
   }
   runFifo() {
     const f = Uint32Array.from(this.fifo), count = this.fifoCount;
@@ -392,4 +445,3 @@ function knownOffset(off) {
   return BE.lut && off >= 0x88 && off < 0x100 && ((off - 0x88) & 0x1f) < 0x18;
 }
 function cpuReadable(off) { return off === 0x00 || off === 0x04 || off === 0x5C || off === 0x88 || off === 0xA8 || off === 0xC8 || off === 0xE8; }
-function le32(b, o) { return (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0; }

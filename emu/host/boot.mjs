@@ -1,4 +1,4 @@
-// The boot lab's node host (src/boot/, bin/boot.mjs): its firmware from a .BIN, its card from a host folder, its kept
+// The boot lab's node host (src/boot/, bin/e101boot.mjs): its firmware from a .BIN, its card from a host folder, its kept
 // state between runs and its screenshots, as files. Node-only (host/).
 //   readBin(file)            the .BIN's OE blocks (src/fw/olyfw.mjs, every checksum checked), which the flash view
 //                            holds, and its main code block; stock says whether that block is MODELS' pinned one (a

@@ -1,4 +1,4 @@
-// TAKE's take-ready under control camapp 3, E143 (docs/hle-gaps.md 4.1.10, 4.1.12): with --take probe and --cpu2
+// TAKE's take-ready under control camapp 3, E143 (docs/hle-gaps/4.1.md 4.1.10, 4.1.12): with --take probe and --cpu2
 // native (focusSession's configuration, test_take_release.mjs), where TAKE runs natively, and without the probe,
 // where S-MODACK and S-TAKERDY answer for TAKE_MAIN:
 //   secondShotSession  two play sessions. In both the first S1 goes as in focusSession (the record S1_EXP) and the
@@ -12,18 +12,26 @@
 //                  waits in phase 111, whose table takes 793 and not S1 or its release (its default case takes
 //                  them). TAKE_EXEC then holds the command 7, which TAKE_MAIN does not read in RdyFcsRdy3 (whose
 //                  command table is empty).
-//                  The power manager's 0x14 (docs/hle-gaps.md 4.7.6): at S1 TAKE_MAIN's RdyFcsRdy1 clears and then
+//                  The power manager's 0x14 (docs/hle-gaps/4.7.md 4.7.6): at S1 TAKE_MAIN's RdyFcsRdy1 clears and then
 //                  sets the power manager's cyclic-check byte (0x50043c6c: 0 from the state's entry, 1 from its
-//                  handler 0x503c2d08), so the manager's next cyclic tick, 1.16 s after S1, runs a source check, the
+//                  handler 0x503c2d08), so the manager's next cyclic tick (35 ms after S1 since K-DISPVSYNC;
+//                  731.7 ms with the vsync stand-in's wait and H-AUDSTART's 248 ms of AUD_WAKEUP; the rest of the
+//                  timer's period, which is 1.08 to 1.63 s, docs/hle-gaps/4.7.md 4.7.6), runs a source check, the
 //                  session's first: the body's battery reads as inserted, its recommend byte becomes 3, and the notice
 //                  0x500444b3 sends the sub-CPU 0x14 {0, 1, 0, 3, 0} from the manager's task (task 10). It is the
 //                  link's only transfer from S1 on and nothing comes back, with S-SCPUDEV, which keeps the two slots'
 //                  bytes, as with the sub-CPU's own firmware (env.scpu 'native'), whose power manager's object holds
 //                  the same bytes after it.
-//                  The second S1 is event 826 in phase 111, which makes no take request: no 794, TAKE takes nothing;
-//                  MENU after it reaches UI_IN and sets no GUI event, with no event to the sequence and no
-//                  isCtrlReleaseEnable call (where it is dropped: not read)
-//   takeReadyUnits  (no firmware) S-TAKERDY's rule take_ready_rule (src/lab/camapp.mjs; docs/hle-gaps.md 4.1.12): a
+//                  The second S1 is event 826 in phase 111, which makes no take request: no 794, TAKE takes only S1's key callback token 75;
+//                  MENU after it reaches UI_IN and the GUI stays on the shooting screen, with no event to the
+//                  sequence and no isCtrlReleaseEnable call (where it is dropped: not read). The GUI's event 0x0001 is
+//                  set there every 10 ms with or without a key (X; who sets it is not read), so MENU adds none: until
+//                  2026-12-24 one of them, in MENU's step by the start's phase, was taken for MENU's
+//                  (docs/hle-gaps/4.7.md 4.7.60). Before 4.1.32 there was none: the start's S-EXPOSE
+//                  did not run on this route (the GUI not yet on the shooting screen), nor its zoom of the lens to
+//                  S-SCENE's 25 mm; the mutant no-exposeshoot keeps that (X; what the zoom has to do with the events is
+//                  not read)
+//   takeReadyUnits  (no firmware) S-TAKERDY's rule take_ready_rule (src/lab/camapp.mjs; docs/hle-gaps/4.1.md 4.1.12): a
 //                  request the API sender posts to TAKE_EXEC is the take-ready (command 0 of the packet's kind 0: the
 //                  reply, then TAKE's event), the take-picture request (command 11: taken, not answered), a command 0
 //                  of another kind (S-MODACK's status alone, logged) or none of S-TAKERDY's (the stop's command 7
@@ -52,6 +60,7 @@
 //                  takes 791 in phase 106 and the session stops in the rec view controller's divide (0x50bdb830)
 //   node emu/test/test_take_ready.mjs [units|session|probe]
 import { fileURLToPath } from 'node:url';
+import { partNamed } from './testrun.mjs';
 
 const h8 = (v) => '0x' + (v >>> 0).toString(16);
 // TAKE_MAIN (test_take_release.mjs): its state, state table (20 bytes a state: +4 the name, +12 its TAKE_EXEC command
@@ -76,9 +85,11 @@ const EVENT_TASK = 0x50ABBF0C, PWR_TASK = 0x50043CDB;
 const PHASE111_TABLE = 0x60E9AEB0, PHASE111_BASE = 281, PHASE111 = 0x50C611D5, PHASE111_DEFAULT = 0x50C615E4;
 // the stop's request as the API sender posts it (OlyQeWr's return 0x503eba07): {reply queue 6, token, command 7}; the
 // token's slot is 6 since the second card slot is empty by default (X: 7 before slot2's merge, 6 after it; I: camapp
-// 3's media manager no longer sends drive 1's mount through the API sender at the start, docs/hle-gaps.md 4.8.12)
-const OLYQEWR = 0x5002C151, API_SEND_RETURN = 0x503EBA07, STOP_COMMAND = 7, STOP_TOKEN = 0xF0060000;
-// the frame the power manager sends (docs/hle-gaps.md 4.7.6): its builder 0x500435b0 (a0 the two inserted bits, a1 the
+// 3's media manager no longer sends drive 1's mount through the API sender at the start, docs/hle-gaps/4.8.md 4.8.12),
+// 5 since the settings init chain runs whole (step 1 sets the API-exec pool up, so its jobs start at slot 0, not 1;
+// docs/hle-gaps/4.6.md 4.6.9)
+const OLYQEWR = 0x5002C151, API_SEND_RETURN = 0x503EBA07, STOP_COMMAND = 7, STOP_TOKEN = 0xF0050000;
+// the frame the power manager sends (docs/hle-gaps/4.7.md 4.7.6): its builder 0x500435b0 (a0 the two inserted bits, a1 the
 // two recommend bytes), called from its notice 0x500444b3 (a0 the published state record, a1 the new one: +22
 // pwr_ins, +30 and +64 the slots' recommend bytes; returning to 0x50044533); the cyclic-check byte's setter
 // 0x50043c6c and TAKE_MAIN's two calls of it in RdyFcsRdy1 (returns 0x503c29c2, d0 0, and 0x503c2d32, d0 1); TAKE_MAIN
@@ -92,18 +103,20 @@ export async function secondShotSession() {
   let checks = 0;
   const ok = (cond, what) => { checks++; if (!cond) bad.push(what); };
   const { loadImage, loadBlock, loadNand, createHash, loadScpuImage } = await import('../checks/lib/env.mjs');
+  const { ScpuM4 } = await import('../src/lab/scpum4.mjs');
   const { Player } = await import('../src/lab/player.mjs');
   const { PLAYER_PARSER } = await import('../scenarios/session_replay.mjs');
   const { disasm, runtime } = await import('../src/lab/hle.mjs');
-  const { S1_EXP, canon2, PWR_14_FRAME } = await import('./test_take_release.mjs');
+  const { S1_EXP, S1_KEY, canon2, PWR_14_FRAME } = await import('./test_take_release.mjs');
   const { SRAM } = await import('../src/core/m4/boot.mjs');
-  const base = { rom: loadImage(), resBlock: loadBlock(), nand: loadNand(), createHash, wallClock: () => performance.now() / 1000 };
-  const args = { ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, take: 'probe', cpu2: 'native' };
+  // power_later off: with H-PWRLATER, the default, the first source check and its 0x14 come at the start
+  const base = { rom: loadImage(), resBlock: loadBlock(), nand: loadNand(), createHash, wallClock: () => performance.now() / 1000, power_later: 'off' };
+  const args = { ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, camapp: '1', take: 'probe', cpu2: 'native' };
   for (const native of [false, true]) {
     const tag = native ? 'the sub-CPU\'s firmware' : 'S-SCPUDEV';
     let env = { ...base, scpu: 'off' };
     if (native) {
-      try { env = { ...base, scpu: 'native', scpuImage: loadScpuImage() }; } catch (e) { bad.push(`${tag}: no SCPU image: ${e.message.slice(0, 200)}`); continue; }
+      try { env = { ...base, scpu: 'native', scpuImage: loadScpuImage(), ScpuM4 }; } catch (e) { bad.push(`${tag}: no SCPU image: ${e.message.slice(0, 200)}`); continue; }
     }
     const pl = new Player(args, env);
     pl.camapp_components = true; pl.camapp_native_tra = true;
@@ -139,7 +152,7 @@ export async function secondShotSession() {
       const hex = (a, n) => Buffer.from(lab.sim.read(a >>> 0, n)).toString('hex');
       watch(UNRESPONSIVE, (l, r) => refused.push(l.sim.u32((r.sp >>> 0) + 8)), 'test refusal');
       watch(PWR_14, (l, r) => pwr.push({ task: lab.nk.entry(task()), from: disasm(r.mdr), t: lab.lab_time(), bytes: hex(r.a0, 2) + hex(r.a1, 2) }), 'test power 0x14');
-      watch(PWR_CYCLIC_SET, (l, r) => cyclic.push([r.d0 & 0xFF, disasm(r.mdr), lab.nk.entry(task())]), 'test power cyclic byte');
+      watch(PWR_CYCLIC_SET, (l, r) => cyclic.push([r.d0 & 0xFF, disasm(r.mdr), lab.nk.entry(task()), lab.lab_time()]), 'test power cyclic byte');
       watch(PWR_NOTICE, (l, r) => notices.push([r.a0, r.a1].map((a) => [22, 30, 64].map((o) => lab.sim.read((a >>> 0) + o, 1)[0]))), 'test power notice');
       const posts = [];
       lab.wrap(OLYQEWR, (prev) => (h, r) => {
@@ -163,8 +176,11 @@ export async function secondShotSession() {
         `${tag}: S1 in phase 101, the take request, 794 built in Com_EvSenderManager's case for 0x04080032 and taken in phase 102: ${JSON.stringify(seen1)}`);
       ok(main() === 'RdyFcsRdy3 0x200 0x5' && held() === 0 && (lab.nk.state(take.exp_tid) & 0xF) === 4,
         `${tag}: TAKE_MAIN waits in ${main()} (want RdyFcsRdy3, pending 0x200, pattern 0x5), TAKE_EXEC holds ${held()}, EXP_MOVIE's state ${lab.nk.state(take.exp_tid)}`);
-      ok(JSON.stringify(cyclic.map(([v, from]) => [v, from])) === JSON.stringify(CYCLIC_CALLS) && cyclic.every(([, , entry]) => entry === TAKE_MAIN_TASK) && !pwr.length,
-        `${tag}: at S1 TAKE_MAIN's RdyFcsRdy1 clears and sets the power manager's cyclic-check byte: ${JSON.stringify(cyclic.map(([v, from, entry]) => [v, h8(from), h8(entry)]))}; no 0x14 yet (${pwr.length})`);
+      // the manager's next tick may fall inside S1's 600 ms (K-DISPVSYNC moved its phase, X: 35 ms after S1, 728 ms
+      // with the vsync stand-in's wait; its count's unit is ?, docs/hle-gaps/4.7.md 4.7.6): no 0x14 before the byte is set
+      const setAt = cyclic.at(-1)?.[3] ?? Infinity;
+      ok(JSON.stringify(cyclic.map(([v, from]) => [v, from])) === JSON.stringify(CYCLIC_CALLS) && cyclic.every(([, , entry]) => entry === TAKE_MAIN_TASK) && pwr.every((x) => x.t > setAt),
+        `${tag}: at S1 TAKE_MAIN's RdyFcsRdy1 clears and sets the power manager's cyclic-check byte: ${JSON.stringify(cyclic.map(([v, from, entry]) => [v, h8(from), h8(entry)]))}; no 0x14 before the set (${JSON.stringify(pwr.map((x) => x.t - setAt))})`);
       // S1's release: the stop, command 7, left in TAKE_EXEC; the sequence in phase 111
       posts.length = 0;
       key('s1', 'up');
@@ -180,10 +196,11 @@ export async function secondShotSession() {
       // the power manager's 0x14 at its next cyclic tick: the session's first source check finds the body's
       // battery inserted (pwr_ins 0 -> 1) and sets its recommend byte 3, which the notice sends
       idle(800);
-      const p = pwr.at(-1), ms = p ? (p.t - t0) / 1e6 : null, nt = notices.at(-1);
-      ok(pwr.length === 1 && p.task === PWR_TASK && p.from === PWR_14_FROM && ms > 1100 && ms < 1200 && p.bytes === '01000300'
-        && notices.length === 1 && JSON.stringify(nt) === JSON.stringify([[0, 0, 0], [1, 3, 0]]),
-        `${tag}: the power manager's task (${h8(p?.task)}) builds 0x14 from its notice (${h8(p?.from)}) ${ms?.toFixed(1)} ms after S1 with the bits and bytes ${p?.bytes}; the records' pwr_ins and recommend bytes, published and new: ${JSON.stringify(nt)}`);
+      // the first notice is the change; a later tick's source check finds nothing new and sends nothing
+      const p = pwr.at(-1), ms = p ? (p.t - t0) / 1e6 : null, nt = notices[0];
+      ok(pwr.length === 1 && p.task === PWR_TASK && p.from === PWR_14_FROM && ms > 0 && ms < 1400 && p.bytes === '01000300'
+        && notices.length >= 1 && JSON.stringify(nt) === JSON.stringify([[0, 0, 0], [1, 3, 0]]) && notices.slice(1).every((x) => JSON.stringify(x) === JSON.stringify([[1, 3, 0], [1, 3, 0]])),
+        `${tag}: the power manager's task (${h8(p?.task)}) builds 0x14 from its notice (${h8(p?.from)}) ${ms?.toFixed(1)} ms after S1 with the bits and bytes ${p?.bytes}; the records' pwr_ins and recommend bytes, published and new: ${JSON.stringify(notices)}`);
       idle(1000);
       const link = lab.scpu_link.transfers.slice(x0).map((x) => x.tx), frames = lab.store_log.scpu_frames.slice(f0), dev = lab.scpu_dev;
       const kept = native ? [0, 10].map((o) => [...dev.m.sram.subarray(SCPU_PWR_OBJECT - SRAM + o, SCPU_PWR_OBJECT - SRAM + o + 2)]) : dev.sources.map((x) => [x.inserted, x.second]);
@@ -201,22 +218,33 @@ export async function secondShotSession() {
       const seen4 = seen.splice(0), s4 = since();
       ok(JSON.stringify(seen3) === JSON.stringify(['event 826 in phase 111', 'phase 111\'s default case for 826'])
         && JSON.stringify(seen4) === JSON.stringify(['event 827 in phase 111', 'phase 111\'s default case for 827'])
-        && !s3.length && !s4.length && held() === 1 && lab.sim.u32(SEQ_PHASE) === STOP_PHASE,
-        `${tag}: the second S1 and its release in phase 111 go to its default case, make no take request and get no 794 (${JSON.stringify([...seen3, ...seen4])}), TAKE takes nothing (${JSON.stringify([...s3, ...s4])}), TAKE_EXEC holds ${held()}`);
-      // and the keys: MENU reaches UI_IN and sets no GUI event; nothing reaches the sequence and isCtrlReleaseEnable
-      // is not asked (in phase 102 it refuses MENU, docs/hle-gaps.md 4.3.2)
+        && JSON.stringify(s3) === JSON.stringify([S1_KEY('RdyFcsRdy3')]) && !s4.length && held() === 1 && lab.sim.u32(SEQ_PHASE) === STOP_PHASE,
+        `${tag}: the second S1 and its release in phase 111 go to its default case, make no take request and get no 794 (${JSON.stringify([...seen3, ...seen4])}), TAKE takes only the key callback's token 75 (${JSON.stringify([...s3, ...s4])}), TAKE_EXEC holds ${held()}`);
+      // and the keys: MENU reaches UI_IN on the shooting screen and adds nothing to the GUI's events of the idle
+      // before it (0x0001 every 10 ms among them); nothing reaches the sequence and isCtrlReleaseEnable is not asked
+      // (in phase 102 it refuses MENU, docs/hle-gaps/4.3a.md 4.3.2)
       refused.length = 0;
-      const rec = s.key('menu', 'down'); s.camapp.pump(); idle(100); s.key('menu', 'up'); s.camapp.pump(); idle(800);
+      // the GUI's event sets of a stretch of lab time: [the ids set, the sets of 0x0001 per 100 ms]
+      const sets = (fn) => {
+        const e0 = lab.events.length, t = lab.lab_time(); fn();
+        const ids = lab.events.slice(e0).filter(([k]) => k === 'set').map(([, id]) => id);
+        return [[...new Set(ids)], ids.filter((id) => id === '0x0001').length / (lab.lab_time() - t) * 1e8];
+      };
+      let rec = null;
+      const rest = sets(() => idle(400));
+      seen.length = 0;
+      const pressed = sets(() => { rec = s.key('menu', 'down'); s.camapp.pump(); idle(400); });
+      s.key('menu', 'up'); s.camapp.pump(); idle(800);
       const seen5 = seen.splice(0);
-      ok(rec.events.length === 0 && rec.uiin?.[0]?.ev === 'EV_PRESS_MENU_KEY' && !refused.length && !seen5.length && s.status().gui === '0x0108',
-        `${tag}: MENU's ${rec.uiin?.[0]?.ev} sets no GUI event (${rec.events.length}), the sequence takes ${JSON.stringify(seen5)}, isCtrlReleaseEnable's refusals ${refused}, GUI ${s.status().gui}`);
+      ok(rest[0].includes('0x0001') && pressed[0].every((id) => rest[0].includes(id)) && Math.abs(pressed[1] - rest[1]) < 0.5 && rec.uiin?.[0]?.ev === 'EV_PRESS_MENU_KEY' && !refused.length && !seen5.length && s.status().gui === '0x0108',
+        `${tag}: MENU's ${rec.uiin?.[0]?.ev} adds no GUI event: the ids set and 0x0001's sets in 100 ms, before it ${JSON.stringify(rest)} and with it ${JSON.stringify(pressed)}; the sequence takes ${JSON.stringify(seen5)}, isCtrlReleaseEnable's refusals ${refused}, GUI ${s.status().gui}`);
     } catch (e) { bad.push(`${tag}: ${e.message.slice(0, 800)}`); }
     pl.close_session();
   }
   return { checks, bad };
 }
 
-// S-TAKERDY (docs/hle-gaps.md 4.1.12). Observed besides the above (none hooked by the lab):
+// S-TAKERDY (docs/hle-gaps/4.1.md 4.1.12). Observed besides the above (none hooked by the lab):
 //   the sequence parts' phase setter (0x50cc6121, d0 the phase); the take capability's TakeReadyEndDone observer
 //   (0x50bcb823, CapTak_NotifyTakeReadyEndDoneObserver.cpp, which builds event 143) and CapTak_Take's case for that
 //   event (0x50bca7ea), which builds 793; the returns of the two module-9 reads of the sequence parts (the STANDBY
@@ -268,10 +296,10 @@ export async function takeReadySession() {
   const { disasm, runtime } = await import('../src/lab/hle.mjs');
   const { TAKERDY_E143 } = await import('../src/lab/camapp.mjs');
   const env = { rom: loadImage(), resBlock: loadBlock(), nand: loadNand(), createHash, wallClock: () => performance.now() / 1000 };
-  const args = { ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true };
-  // one session: opened, the observers set, run(t) inside a try, closed
-  const session = (tag, run) => {
-    const pl = new Player(args, env);
+  const args = { ...PLAYER_PARSER, no_browser: true, idle: 'off', a15: 'on', out: '<out>', no_wait_on_error: true, camapp: '1' };
+  // one session: opened, the observers set, run(t) inside a try, closed; extra: env fields of its own, more: arguments
+  const session = (tag, run, extra = {}, more = {}) => {
+    const pl = new Player({ ...args, ...more }, { ...env, ...extra });
     pl.camapp_components = true; pl.camapp_native_tra = true;
     try {
       pl.open_session();
@@ -359,9 +387,13 @@ export async function takeReadySession() {
     key('s2', 'up'); key('s1', 'up'); idle(2000);
     const ups = seen.splice(0);
     const rec = key('menu', 'down'); idle(100); key('menu', 'up'); idle(800);
-    ok(same(ups, ['event 828 in phase 106', 'event 827 in phase 106']) && phase() === 106 && rec.events.length === 0 && rec.uiin?.[0]?.ev === 'EV_PRESS_MENU_KEY'
+    // (MENU sets no GUI event. Since S2 goes through its GIO pin (H-GIOKEYS' inputs, 2026-12-14) its release's step
+    // runs the callback's lab time, the GUI's work runs in it, and MENU's step takes a key event 0x0001 set before the
+    // step, with no set of its own: X; which set it is not traced. sets() counts the step's own sets)
+    const sets = (r) => r.events.filter((e) => e[0] === 'set');
+    ok(same(ups, ['event 828 in phase 106', 'event 827 in phase 106']) && phase() === 106 && sets(rec).length === 0 && rec.events.every((e) => e[0] !== 'take' || e[1] === '0x0001') && rec.uiin?.[0]?.ev === 'EV_PRESS_MENU_KEY'
       && !refused.length && t.s.status().gui === GUI_SHOOTING && /\(take picture\): taken, not answered/.test(log().at(-1)),
-      `S-TAKERDY: the releases ${JSON.stringify(ups)} leave the sequence in phase ${phase()}; MENU's ${rec.uiin?.[0]?.ev} sets no GUI event (${rec.events.length}), isCtrlReleaseEnable not asked (refusals ${refused}), the GUI ${t.s.status().gui}; ${log().at(-1)}`);
+      `S-TAKERDY: the releases ${JSON.stringify(ups)} leave the sequence in phase ${phase()}; MENU's ${rec.uiin?.[0]?.ev} sets no GUI event (${JSON.stringify(rec.events)}), isCtrlReleaseEnable not asked (refusals ${refused}), the GUI ${t.s.status().gui}; ${log().at(-1)}`);
   });
   // control 1: S-TAKERDY off, the session as before 2026-11-11 (and the through start's module-9 read)
   session('control (S-TAKERDY off)', (t) => {
@@ -385,10 +417,13 @@ export async function takeReadySession() {
     seen.length = 0;
     const rec = key('menu', 'down'); idle(100); key('menu', 'up'); idle(800);
     ok(same(down, S1_DOWN.slice(0, 3)) && same(s2, ['event 824 in phase 102', 'take API 0x40']) && phase() === 102 && same(replies, ['reply to command 0'])
-      && posts.length === 1 && ca.takerdy_events === 0 && rec.events.length === 0 && refused.length >= 1 && refused.every((p) => p === 102),
+      && posts.length === 1 && ca.takerdy_events === 0 && !rec.events.some((e) => e[0] === 'set') && rec.events.every((e) => e[0] !== 'take' || e[1] === '0x0001') && refused.length >= 1 && refused.every((p) => p === 102),
       `control: with S-TAKERDY off S1 ${JSON.stringify(down)} gets ${JSON.stringify(replies)} and no 794, S2 ${JSON.stringify(s2)}, the sequence in phase ${phase()}, MENU refused in phases ${refused}`);
   });
-  // control 2: the take-picture request answered as S-MODACK answers: 791, then the rec view's divide
+  // control 2: the take-picture request answered as S-MODACK answers: 791, then the rec view's divide (fault 6 under
+  // --cpu-faults strict, pinned here; the lenient default completes it with A-CPU-DIV0, FIDELITY 3.6). The rec view
+  // runs only at the selfie start on a blank store (MODE_RECVIEW 30 there, 0 at the normal start; 4.7.24), so this
+  // control starts there (the mutant monpins-selfie)
   const take = TAKERDY_E143.take;
   TAKERDY_E143.take = null;                                    // (until the session closes)
   session('control (take picture answered)', (t) => {
@@ -401,13 +436,14 @@ export async function takeReadySession() {
     try { key('s2', 'down'); idle(700); } catch (e) { stop = e.message; }
     ok(stop !== null && RECVIEW_DIVIDE.test(stop) && seen.includes('event 791 in phase 106') && replies.at(-1) === 'reply to command 11' && phase() === 106,
       `control: with the take-picture request answered at once (${replies.at(-1)}) the sequence takes ${JSON.stringify(seen.filter((x) => /791/.test(x)))} and the session stops in the rec view's divide: ${stop?.slice(0, 160)}`);
-  });
+  }, { cpuFaults: 'strict' }, { x_mutant: 'monpins-selfie' });
   TAKERDY_E143.take = take;
   return { checks, bad };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const which = process.argv[2] ?? 'all';
+  partNamed(which, ['all', 'units', 'session', 'probe']);
   let failed = 0;
   const report = (name, r) => {
     console.log(`${name}: ${r.checks - r.bad.length}/${r.checks}`);

@@ -26,7 +26,14 @@ peer's shared-memory pool (`dbgterm_server` takes the first free block). With th
 `lighttpd` + `isc_cgi` and the other wireless daemons, and both run end to end:
 the peer drives a TCP server through `isc_socket` (socket .. accept, recv, send,
 close; ports 3/4) and answers `isc_cgi`'s GET and POST (ports 11/12/13/16) for
-an HTTP client inside the guest (the console shell's `wget`).
+an HTTP client inside the guest (the console shell's `wget`). Since 2026-12-13
+the peer also serves `isc_file`'s file GETs as the MN's FILEISCAM (ports 5/6,
+through `isc_file`'s `/dev/mem` window at `0x2_a3df4000`, which `om-isc` now
+backs) and sends requests to `isc_olnet` (ports 20/19); `docs/a53-spec.md` 9.2.
+Also since 2026-12-13 the peer drives `wifi_upnp` (24), `wifi_mdns` (25),
+`wifi_remocon` (1/2; its frame window at `0x2_b69ec000`, which `om-isc` now backs,
+the backend file grown to 2 MiB) and `blebridge` (28/29) side by side, with no
+radio and no Bluetooth controller; `docs/a53-spec.md` 9.3.
 
 Fixes over the first bring-up, the 2026-11-08 ones (3)..(6) found by getting the
 socket and CGI daemons up: (3) the console UART has TX and RX interrupts (GIC SPIs
@@ -38,7 +45,10 @@ handler (an RCU stall); (5) the control block's `+4` is the pool's metadata size
 (`0x1000`), not its size; before, every `ISC_attach_mem` failed `-1` (the
 `dbgterm_server` error flood); (6) each FIFO header's `+8` is the page frame of
 that node's view of the pool, which an attach maps; before, it mapped page 0.
-The first two: (1) the MN view `0x63fe0000` and the A53 view
+(7) (2026-12-13) an MN-allocated pool buffer keeps its run's length markers, as
+`memblock_alloc` writes them (`0x362c`); before, the A53's attach of one
+(`isc_olnet`'s port-20 request) failed `-1` in `memblock_check` and `isc_olnet`
+sent no answer. The first two: (1) the MN view `0x63fe0000` and the A53 view
 `0x2_a3fe0000` of the shared memory are now **one** backing region, so a buffer
 written on one side is the bytes the other reads -- needed for the socket
 `/dev/mem` buffer alias and the CGI pool buffers; (2) the peer writes a valid
@@ -55,16 +65,16 @@ path/offset as below.
 | File | What it does |
 |---|---|
 | `qrun.sh` | boot the A53 `Image` + `rootfs.sqfs` on `qemu-system-aarch64 -M virt`, dump RAM |
-| `qdts.mjs` | turn the camera DT (`nep1.dts`) into a virt variant (GIC/RAM/SPI fixups) |
+| `qdts.mjs` | turn the camera DT (`nep1.dts`) into a virt variant (GIC/RAM/SPI fixups); refuses a tree that does not hold each text it edits exactly once |
 | `mon.py` | tiny QEMU monitor client (used by `qrun.sh`) |
 | `dmesg.mjs` | read the Linux 4.14 printk ring out of a RAM dump |
 | `dis-daemons.sh` | disassemble `iscdrv.ko` + the ISC daemons and print each port's ISC calls |
-| `iscports.mjs` | helper: list `ISC_*` calls with their node/port immediates |
-| `iscpeer.mjs` | **the MN half of ISC outside QEMU**: control block + FIFOs + doorbell + the `alloc_mem` pool + socket/CGI records, with a `selftest` and a `live` mode (`scenario=socket`: a TCP server; `scenario=cgi`: the CGI server; `rec=PATH`: a JSON log of every message) |
+| `iscports.mjs` | helper: list `ISC_*` calls with their node/port immediates (`?` where the register's last write is no immediate) |
+| `iscpeer.mjs` | **the MN half of ISC outside QEMU**: control block + FIFOs + doorbell + the `alloc_mem` pool + socket/CGI records, with a `selftest` and a `live` mode (`scenario=socket`: a TCP server; `scenario=cgi`: the CGI server; `scenario=udp`: select and recvfrom; `scenario=file`: FILEISCAM for `isc_file`; `scenario=olnet`: `isc_olnet` requests; `scenario=wifi`: `wifi_upnp`, `wifi_mdns`, `wifi_remocon` (its datagrams caught by a raw socket through `isc_socket`) and `blebridge`; `rec=PATH`: a JSON log of every message; a send waits while the node's FIFO is full, and one that never went is logged with `sent: false`) |
 | `uartsh.mjs` | types timed commands into the A53's console shell (`SHCMDS=` for `run-isc.sh`) |
-| `om-isc.c` | the QEMU sysbus device: backs the ISC windows (one backing for both pool views) + irqcon banks, bridges doorbells, models the `mn_sio_uart` console (TX to stderr, RX from a chardev, both interrupts) |
+| `om-isc.c` | the QEMU sysbus device: backs the ISC windows (one backing for both pool views, and `isc_file`'s window) + irqcon banks, bridges doorbells, models the `mn_sio_uart` console (TX to stderr, RX from a chardev, both interrupts) |
 | `om-isc-qemu.patch` | the board hook (`hw/arm/virt.c`) + `hw/misc/meson.build` line for the device |
-| `build-qemu.sh` | fetch + patch + build the aarch64 QEMU with the device (into `$HOME/qemu-om`) |
+| `build-qemu.sh` | fetch + patch + build the aarch64 QEMU with the device (in `$HOME/qemu-src/qemu-11.1.2/build`, not installed) |
 | `run-isc.sh` | boot the A53 live and run the MN peer; capture the ISC traffic |
 
 ## Prerequisites (inside the VM only)
@@ -95,7 +105,7 @@ Put `Image`, `rootfs.sqfs`, `nep1.dts` in one dir; `export IMG=<that dir>`.
 ## Reproduce
 
 ```
-# build the patched QEMU with the om-isc device (into $HOME/qemu-om)
+# build the patched QEMU with the om-isc device (in $HOME/qemu-src/qemu-11.1.2/build)
 bash build-qemu.sh
 
 # bring ISC up LIVE: boot the A53, run the MN peer, exchange messages.
@@ -133,8 +143,51 @@ X
 SHCMDS=$PWD/sh.txt IMG=$IMG bash run-isc.sh 50 7000:4:26:0100000000000000 scenario=cgi rec=/tmp/rec-cgi.json
 #   -> [peer] CGI request: {"kind":1,...,"method":1,"uri":"/get_commandlist.cgi?a=1",...,"remote":"127.0.0.1"}
 #   -> wget prints "MN peer answered /get_commandlist.cgi?a=1"
+# select and recvfrom on a UDP socket (ports 3/4): socket, bind :8098, three
+# selects (read, write only, except only; 1 s each), a second socket's sendto
+# "hello" and "abc", a select for read, recvfrom 8, close both. No guest client:
+# the shell only says when isc_socket runs.
+cat > sh.txt <<'X'
+10000 while ! pidof isc_socket >/dev/null; do sleep 1; done; sleep 2; echo UDP_$((40+2))_UP
+X
+SHCMDS=$PWD/sh.txt IMG=$IMG bash run-isc.sh 60 7000:4:26:0100000000000000 \
+    scenario=udp waitFile=/tmp/a53isc/qemu.out waitFor=UDP_42_UP port=8098 rec=/tmp/rec-udp.json
+#   -> [peer] select (write only, 1 s) -> 1 ... wr[0]=0     (the except result over the write set)
+#   -> [peer] recvfrom -> +0x20 8 sockaddr [08 00 00 00 7f 00 00 01 ...] +0x30 16 ...; data "helloabc"
+
+# isc_file (ports 5/6): the peer serves one file as FILEISCAM; a GET of a media
+# extension goes from lighttpd to isc_file, whose calls come out on port 5
+cat > sh.txt <<'X'
+10000 while ! pidof isc_file >/dev/null; do sleep 1; done; sleep 3; wget -S -O - http://127.0.0.1/DCIM/100OLYMP/P1010001.JPG
+X
+SHCMDS=$PWD/sh.txt IMG=$IMG bash run-isc.sh 80 7000:4:26:0100000000000000 scenario=file rec=/tmp/rec-file.json
+#   -> [peer] ... cmd 19 attributes("C:\DCIM\100OLYMP\P1010001.JPG"), cmd 1 size, cmd 2 open, cmd 3 read, cmd 0 close
+#   -> wget: Content-type: image/jpeg, Content-Length: 26, the peer's bytes
+
+# isc_olnet (ports 20/19): requests as the MN's helper sends them (cmd in hex[:data])
+cat > sh.txt <<'X'
+10000 while ! pidof isc_olnet >/dev/null; do sleep 1; done; sleep 4; echo OLNET_$((40+2))_UP
+X
+SHCMDS=$PWD/sh.txt IMG=$IMG bash run-isc.sh 80 7000:4:26:0100000000000000 scenario=olnet \
+    waitFile=/tmp/a53isc/qemu.out waitFor=OLNET_42_UP olnet=3e6:03000000,131,65,66,1 rec=/tmp/rec-olnet.json
+#   -> [peer] olnet answer cmd 0x3e6: +0 0x8000 result 0 len 0 ...
+
+# wifi_upnp, wifi_mdns, wifi_remocon and blebridge side by side (keep console
+# lines short: a long one loses bytes in the console's RX)
+cat > sh.txt <<'X'
+9000 while ! pidof wifi_mdns>/dev/null;do sleep 1;done
+12000 sleep 4;ps;echo WIFI_$((40+2))_UP
+45000 cat /tmp/upnp.dat;ps
+X
+SHCMDS=$PWD/sh.txt IMG=$IMG bash run-isc.sh 170 7000:4:26:0100000000000000 scenario=wifi \
+    waitFile=/tmp/a53isc/qemu.out waitFor=WIFI_42_UP rec=/tmp/rec-wifi.json
+#   -> [peer] upnp kind 0: node 1 +2 0x0 ...; upnp kind 1: ... +2 0xffff after 36191 ms
+#   -> [peer] datagram 60: 50 c3 c3 50 00 28 .. | 90 60 00 00 ... | 45 58 54 2d 48 44 52 21 00 01 02 ...
+#   -> [peer] ble cmd 1: port 29 node 1 +4 -102 after 5175 ms
+# (SOCK, MON, UART and OUT may be set to run two oracles side by side)
+
 # (run-isc.sh leaves the vCPUs' registers in $OUT/regs.txt; RAMDUMP=1 also saves
-# the guest's RAM as $OUT/ram.bin)
+# the kernel's RAM, as qrun.sh does: read its log with node dmesg.mjs $OUT/ram.bin)
 
 # the MN-side transport also self-checks with no QEMU at all:
 node iscpeer.mjs selftest     # cb magic + FIFO + the alloc_mem pool round-trip
@@ -151,7 +204,7 @@ stops at `isc: isc_start failed -6` -- the measurement that motivates the device
 
 All register facts are **D** from the A53's own aarch64 code at the address
 shown (`iscdrv.ko` offsets, or kernel VAs against `vmlinux.elf`); doorbell/IRQ
-numbers cross-check the MN side in `docs/hle-gaps.md` 4.11.1.
+numbers cross-check the MN side in `docs/hle-gaps/4.11.md` 4.11.1.
 
 - **`mn_sio_uart` console** `0x9a500600` (D, `mn_sio_uart_serial_out`
   `0xffffff80082934e8`, `console_putchar` `0xffffff8008293c00`): TX byte at
@@ -210,7 +263,7 @@ numbers cross-check the MN side in `docs/hle-gaps.md` 4.11.1.
   `+4 >> shift` on), and each FIFO header's `+8` the page frame of that node's
   view of the pool (`isc_mem_paddr` `+0x2830` adds it for an attach). Layout, the
   FIFO format, and the pool are implemented in `iscpeer.mjs`; also `docs/a53-spec.md`
-  9.1 and `docs/hle-gaps.md` 4.11.1.
+  9.1 and `docs/hle-gaps/4.11.md` 4.11.1.
 - **`mn-mmc`** SDIO `0x9ac02000` (CYW43455): model as "no card / no SDIO
   device" so `isc_olnet`'s Wi-Fi bring-up fails cleanly (see `docs/a53-spec.md`
   6). Not needed for ISC itself.

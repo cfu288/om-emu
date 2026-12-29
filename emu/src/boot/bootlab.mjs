@@ -39,7 +39,9 @@ export class BootLab {
   // for the flash view; cores: createMachine's cores option (null: one core); ram: [{base, size, name}]
   constructor({ rom, blocks, cores = null, ram = [], nsPerInsn = 4, slice = 20000 }) {
     this.rom = rom;
-    this.m = createMachine({ rom, insnLimit: 0, keepStderr: false, cores });
+    // time: null, as run() moves lab time itself (A-NSPERINSN), so that the machine's own time would count each
+    // instruction twice; cpuFaults 'strict': an access the CPU refuses is a fault here, never an assumed value
+    this.m = createMachine({ rom, insnLimit: 0, keepStderr: false, cores, time: null, cpuFaults: 'strict' });
     this.flash = FlashView.fromBlocks(blocks);
     for (const r of ram) mem.addRegion({ base: r.base, size: r.size, kind: mem.K_RAM, off: mem.allocWindow(r.size), name: r.name });
     this.hooks = new Map();          // pc -> { fn, name, count }

@@ -4,18 +4,21 @@
 import { A, MODEL_INFO, isUnmapped, IMAGE_BASE, IMAGE_END, fact } from '../fw/model.mjs';
 import { BOARD } from '../fw/board.mjs';
 import * as IRQ from './irq.mjs';
-import { DATA, ISR_CALLER, ISR_SP, SAVED, FirmwareError, disasm, install_core_index, runtime, where, cat, bytes, i32le, u32le } from './hle.mjs';
-import { SP, packRegs } from './sim.mjs';
+import { CALLER, CORE_INDEX, DATA, ISR_CALLER, ISR_SP, SAVED, FirmwareError, disasm, install_core_index, runtime, where, cat, bytes, i32le } from './hle.mjs';
+import { SP } from './sim.mjs';
 import { ValueError, AssertionError } from './errors.mjs';
 import { show } from '../util/show.mjs';
 import { hex, hexDigits as fx } from '../util/hex.mjs';
+import { u16 } from '../util/bytes.mjs';
 
-export const KCB_TABLE = BOARD.sram + 4;                // the kcb pointer per CPU (on-chip SRAM, src/fw/board.mjs)
+const KCB_TABLE = BOARD.sram + 4;                // the kcb pointer per CPU (on-chip SRAM, src/fw/board.mjs)
 // one per CPU, as many as the kernel has (src/fw/facts.mjs kernelCpus, its entry's stubs; E143 4, D): E144 and the
 // other E144- and E118-family bodies have three (E144: D kcb[380])
 export const KCB = [A(0x6004381C), A(0x600439A8), A(0x60043B34), A(0x60043CC0)].slice(0, fact('kernel.cpus', 4));
-export const KENTRY = A(0x50011883), KSTART = A(0x500119AB), IDLE = [A(0x500159F3), A(0x500159F8)], BOOTSYNC = A(0x50015A61);
-export const SELFTEST = A(0x50012691), IPI = A(0x50012651), INTC_INIT = A(0x5002CC69), XCPU_WAIT = A(0x5001258B), KBREAK = A(0x50017B86);
+const KENTRY = A(0x50011883), KSTART = A(0x500119AB);
+export const IDLE = [A(0x500159F3), A(0x500159F8)], BOOTSYNC = A(0x50015A61);
+export const SELFTEST = A(0x50012691), IPI = A(0x50012651);
+const INTC_INIT = A(0x5002CC69), XCPU_WAIT = A(0x5001258B), KBREAK = A(0x50017B86);
 export const SVC = {
   acre_tsk: A(0x5000F76F), act_tsk: A(0x5000F879), ext_tsk: A(0x500107E8), ter_tsk: A(0x50015E87),
   chg_pri: A(0x5000F9AA), sus_tsk: A(0x50017718), frsm_tsk: A(0x50017242), dly_tsk: A(0x50010561),
@@ -29,13 +32,14 @@ export const SVC = {
 };
 export const E_OK = 0, E_QOVR = -43, E_TMOUT = -50, E_CTX = -25;
 export const TTS = { 1: 'RUN', 2: 'RDY', 4: 'WAI', 8: 'SUS', 0xC: 'WAS', 0x10: 'DMT' };
-export const TCB_STATE = 12, TCB_ID = 16, TCB_SP = 24, TCB_TMO_NODE = 28, TCB_CTSK = 68;
+export const TCB_STATE = 12, TCB_ID = 16, TCB_SP = 24;
+const TCB_PRI = 8, TCB_TMO_NODE = 28;
+export const TCB_CTSK = 68;
 
 class Idle extends Error {}           // _Idle: control flow out of kernel init
 class LabHome extends Error {}        // _LabHome: the lab task reached LAB_HOME
-export const s32 = (v) => v | 0;
+const s32 = (v) => v | 0;
 export function disasm_of(address) { return address >= IMAGE_BASE && address < IMAGE_END ? disasm(address) : address; }
-const u16 = (b, o) => b[o] | b[o + 1] << 8;
 const tts = (s) => TTS[s] ?? hex(s);
 
 export class NativeKernel {
@@ -106,7 +110,12 @@ export class NativeKernel {
       const handlers = [];
       for (let level = 0; level < 7; level++) handlers.push(disasm(sim.u32(this.kcb(88) + 4 * level)));
       if (handlers.some((h, level) => h !== IRQ.LEVEL_HANDLERS[level])) throw new FirmwareError(`kcb[88] level handlers ${show(handlers.map(hex))}`);
-      this.intc.set_gate(IRQ.GATE_PC, IDLE_DONE);
+      // interrupts at any instruction boundary where PSW allows (ISA spec 11.6)
+      this.intc.set_gate(IRQ.GATE_ANY, IDLE_DONE);
+      // H-IRQSTUB: the stand-ins' code the harness writes (hle.mjs CALLER, RETURN, ISR_CALLER and the
+      // other stubs up to CALLER + 0x800; the idle point's call and dispatch code below IDLE_DONE and LAB_HOME above
+      // it) is a stand-in's own, taken as one step: no interrupt there. IDLE_DONE itself is the idle point.
+      sim.m.setStubCode([[CALLER, CALLER + 0x800], [IDLE_DONE - 0x80, IDLE_DONE], [IDLE_DONE + 1, IDLE_DONE + 0x100]]);
     }
     return cur;
   }
@@ -138,11 +147,18 @@ export class NativeKernel {
   tcb(tid) { return this.hle.sim.u32(this.kcb(204) + 4 * ((tid & 0xFFF) - 1)); }
   state(tid) { return u16(this.hle.sim.read(this.tcb(tid) + TCB_STATE, 2), 0); }
   entry(tid) { const p = this.tcb(tid); return p ? disasm_of(this.hle.sim.u32(p + TCB_CTSK + 8)) : null; }
+  // the entry of the task that runs now (disassembly notation), one the firmware created too
+  running_entry() { const p = this.hle.sim.u32(this.kcb(96)); return p ? disasm_of(this.hle.sim.u32(p + TCB_CTSK + 8)) : null; }
+  // the task's priority now (chg_pri changes it), where priority() is the one it was created with
+  current_priority(tid) { return u16(this.hle.sim.read(this.tcb(tid) + TCB_PRI, 2), 0); }
   priority(tid) { return u16(this.hle.sim.read(this.tcb(tid) + TCB_CTSK + 12, 2), 0); }
   tasks() {
-    const out = new Map();
-    for (let tid = 1; tid <= this.task_count(); tid++) {
-      if (this.tcb(tid) && this.entry(tid)) out.set(tid, [this.entry(tid), tts(this.state(tid))]);
+    const out = new Map(), sim = this.hle.sim;
+    for (let tid = 1, n = this.task_count(); tid <= n; tid++) {
+      const p = this.tcb(tid);
+      if (!p) continue;
+      const entry = disasm_of(sim.u32(p + TCB_CTSK + 8));       // as entry(tid), state(tid), from the one TCB read
+      if (entry) out.set(tid, [entry, tts(u16(sim.read(p + TCB_STATE, 2), 0))]);
     }
     return out;
   }
@@ -159,9 +175,26 @@ export class NativeKernel {
   }
 }
 
-export const IDLE_DONE = A(0xA2300080), LAB_HOME = A(0xA2300100), IDLE_SP = A(0xA2318000), LAB_EXINF = 0x1AB;
-export const TASK_START = A(0x50011825), DISPATCH = A(0x50014DA8), LOCK = A(0x50017BDD), UNLOCK = A(0x50017C54);
-export const INIT_TASK_ENTRY = A(0x5002CCA5);
+export const IDLE_DONE = A(0xA2300080);
+const LAB_HOME = A(0xA2300100), IDLE_SP = A(0xA2318000), LAB_EXINF = 0x1AB;
+export const TASK_START = A(0x50011825), DISPATCH = A(0x50014DA8), LOCK = A(0x50017BDD);
+const UNLOCK = A(0x50017C54);
+const INIT_TASK_ENTRY = A(0x5002CCA5);
+// H-TASKPSW: the PSW of a task (IE 1, IM 7), the kernel lock's saved PSW the interrupt exit stores before its dispatch
+// (`mov 0xf00,d0` .. `mov d0,(a0)` at 0x50017e3b..0x50017e41, a0 = *kcb[12], D). The lock 0x50017bdd saves its
+// caller's PSW there and the unlock 0x50017c54 restores it, so a task the kernel switches to inside a lock (a woken
+// task resuming in its own service call, a new task's start 0x50011825) runs on with the PSW of the context that
+// locked. The lab task's harness calls (hle.mjs call / calls, run with the lab task current and outside interrupt
+// context) and the idle point's dispatch (`call lock; call dispatch; call unlock` beside IDLE_DONE) run with it, as
+// the camera's tasks and its idle loop do; with PSW 0 there (the harness's reset value) every task they woke ran on
+// with interrupts off up to the next idle point (docs/hle-gaps/4.1.md 4.1.27)
+export const TASK_PSW = 0x0F00;
+
+// CPU 0 stands in the firmware's own sleep (src/lab/suspend.mjs H-SUSPEND): thrown out of a wait of the lab task's at that
+// place, which the wait keeps (LabTask.parked) for the next one to go on from. regs: CPU 0's registers there
+export class Parked extends Error {
+  constructor(regs) { super('CPU 0 sleeps'); this.regs = regs; }
+}
 
 export class LabTask {
   constructor(nk, pri = 1, stack_top = null, stack_size = 0x60000, allow_tasks = []) {
@@ -172,13 +205,29 @@ export class LabTask {
     this.patch_tasks = [];              // H-PATCHTASK: the entries (disassembly notation) of the tasks a patch made
     this.settle_sem = null; this.settling = false; this.settle_log = []; this._settle_current = null;
     this._irq_open = false; this.native_opens = 0; this._accepted_seen = 0;
-    this.strict_levels = true; this.time_mode = false; this.elapse_log = []; this.idle_again_limit = 1000;
+    // H-TASKPSW: the PSW of the lab task's calls and of the idle point's dispatch (0, the harness's reset value, under
+    // the mutant no-taskpsw: test_moviedial.mjs's control)
+    this.task_psw = TASK_PSW;
+    // strict_levels: two interrupt levels presented together at the idle point stop the lab. On lab time only the lab's
+    // doorbells move time, between which at most one level is presented in the sessions that keep it (the time mode,
+    // boot_time, clears it); under machine time, createMachine's default since 2026-12-03, the firmware's own
+    // instructions move lab time, so two devices' events can fall due in one stretch between idle points (X: check_nav
+    // N8's OPEN, VSC 50 at level 4 with OSD engine 310 at level 5) and the CPU's level priority decides which is taken
+    // first (MN103 manual; check_irq I3), as in the time mode
+    this.strict_levels = !this.sim?.m?.machineTime; this.time_mode = false; this.elapse_log = []; this.idle_again_limit = 1000;
     // the devices beside the CPU that move on at the idle point (src/lab/scpulink.mjs, the sub-CPU; src/lab/power.mjs,
     // S-IOEXP's completions), in the order they were added: each idle step is called at each idle point with no
     // interrupt presented, before on_idle, until one returns other than false (nothing to do): 'again' (it did
     // something: look at the interrupts again) or 'ready' (it ran firmware code in interrupt context that may have
     // made a task ready: dispatch)
     this.idle_steps = []; this.idle_step_limit = 10000;
+    // K-DISPVSYNC (src/lab/disptask.mjs idle_time): a function run at the idle point while the DISPLAY task waits for a
+    // frame in the kernel, in a settle (after its interrupt sources) and where nothing else made a task ready, that runs
+    // lab time to the next device event and returns true (false: no such wait); null without the DISPLAY task
+    this.idle_time = null;
+    this.parked = null;           // Parked: CPU 0 sleeps, and the lab task's last wait has not returned
+    this.wait_target = null;      // the running wait's lab time (elapse_until), null in a settle
+    this.wait_ended = null;       // called at the end of each settle and elapse_until (src/lab/appwait.mjs), or null
   }
   tcb(tid) { return this.nk.tcb(tid); }
   state(tid) { return this.nk.state(tid); }
@@ -193,8 +242,9 @@ export class LabTask {
     return this.hle._loop(IDLE_DONE, IDLE_SP, 20000);
   }
   _dispatch_code() {
-    const [dm, ds] = this.hle.frame(DISPATCH);
     const start = IDLE_DONE - 22;
+    if (this._dispatch_bytes !== undefined) { this.sim.write(start, this._dispatch_bytes); return start; }
+    const [dm, ds] = this.hle.frame(DISPATCH);
     const parts = [bytes(0x00)];
     let at = start + 1;
     for (const [fn, m, s] of [[LOCK, 0, 0], [DISPATCH, dm, ds], [UNLOCK, 0, 0]]) {
@@ -202,7 +252,8 @@ export class LabTask {
       at += 7;
     }
     if (at !== IDLE_DONE) throw new AssertionError('');
-    this.sim.write(start, cat(...parts, bytes(0xcb)));
+    this._dispatch_bytes = cat(...parts, bytes(0xcb));
+    this.sim.write(start, this._dispatch_bytes);
     return start;
   }
   start() {
@@ -228,6 +279,14 @@ export class LabTask {
     } catch (e) { if (!(e instanceof LabHome)) throw e; }
     hle.hook_rt(IDLE_DONE, (h, r2) => this._idle(h, r2), 'idle');
     if (this.current() !== this.tcb(this.tid) || this.state(this.tid) !== 1) throw new FirmwareError('lab task is not the running task after act_tsk');
+    // H-TASKPSW: the lab task's calls, made in its own context, run with a task's PSW (TASK_PSW above). Only while the
+    // core register (0x8050) names the lab CPU: a call made as another core (S-MDETDL's as_core, LAF's PDT / TRC
+    // sides and the drivers' calls with the register at 3) runs with PSW 0. An interrupt the lab CPU accepted there is
+    // a bank-0 level, but the kernel entry reads its kcb through the core register (`mov (88,a2),a0; mov (d1,a0),a0;
+    // calls (a0)` at 0x50017d99..0x50017dae, a2 = (0x97f00004)[core], D) and CPU 3's kcb[88], never built in the lab,
+    // holds 0 for every level (X: the 2 ms tick's level 3 taken at the PDT get_result's entry went to address 0)
+    const nest = this.nk.kcb(28), cur = this.nk.kcb(96), mine = this.tcb(this.tid), sim = this.sim, core = this.nk.cpu;
+    this.hle.call_psw = () => (sim.u32(CORE_INDEX) === core && sim.u8(nest) === 0 && sim.u32(cur) === mine ? this.task_psw : 0);
     return this.tid;
   }
   // A task whose entry returns at once (`retf [],0` or `ret [],0`) runs no firmware code and is started as the
@@ -253,6 +312,7 @@ export class LabTask {
     throw new LabHome();
   }
   _idle(hle, r) {
+    this._wait_hold(false);                      // H-LABWAIT: the lab task's way to the idle point ends here
     this.idle_events.push(hle.log.length);
     const intc = this.nk.intc;
     let moves = 0, steps = 0, madeReady;
@@ -273,7 +333,7 @@ export class LabTask {
           this._irq_open = true;
           this.native_opens += 1;
           const regs = { ...r, psw: IRQ.IDLE_PSW, fault: 0 };
-          if (this.sim.packet('G' + packRegs(regs)) !== 'OK') throw new AssertionError('');
+          this.sim.put_registers(regs);
           return;
         }
         this._irq_open = false;
@@ -290,6 +350,7 @@ export class LabTask {
         if (step !== false) throw new AssertionError(`idle_step returned ${show(step)}`);
       }
       madeReady = this.on_idle ? this.on_idle(this) : false;
+      if (madeReady === false && this.idle_time?.()) madeReady = 'again';     // K-DISPVSYNC
       if (madeReady !== 'again') break;
       moves += 1;
       if (moves > this.idle_again_limit) {
@@ -298,11 +359,55 @@ export class LabTask {
     }
     if ((this.state(this.tid) & 0xF) === 2 || madeReady) {
       const start = this._dispatch_code();
-      const regs = { ...this.sim.registers(), pc: start, sp: IDLE_SP, fault: 0, ...SAVED };
-      if (this.sim.packet('G' + packRegs(regs)) !== 'OK') throw new AssertionError('');
+      const regs = { ...this.sim.registers(), pc: start, sp: IDLE_SP, psw: this.task_psw, fault: 0, ...SAVED };   // H-TASKPSW
+      this.sim.put_registers(regs);
       return;
     }
     throw new FirmwareError(`all tasks blocked (lab task ${this.tid} state ${tts(this.state(this.tid))}) and no interrupt made one ready`);
+  }
+  // H-LABWAIT (machine-owned time, src/dev/sched.mjs MachineTime.hold): the lab's waits (settle, elapse_until) are
+  // its own code, which the camera does not run: the signal at the idle point, the lab task's return from twai_sem
+  // and, when nothing has run since the last wait ended (the machine's counted instructions and lab time as that
+  // wait left them, so the lab task is the only task ready), its call of twai_sem up to the idle point, move no lab
+  // time; so a wait the lab cuts into slices ends where one long wait would, and a --replay that waits once to an
+  // input's lab time meets it where the session's waits did. Nothing changes without machine time.
+  // An interrupt CPU 0 is presented with at the call is no such wait: its handler and the tasks it wakes run before the
+  // idle point. A dial's detent (H-ENCINIT) is one, raised with no instruction run. Held, neither time nor the other
+  // CPUs moved while they ran, and the second wake of a task on another CPU spun in the kernel's cross-CPU wait
+  // (0x50017bdd: CPU 1 empties its list at its tick) up to the instruction limit (X: the main dial in a paused movie,
+  // docs/hle-gaps/4.8.md 4.8.58)
+  _wait_mark() {
+    return this.sim.m.timeMark?.() ?? null;
+  }
+  _wait_untouched() { return this._wait_left !== null && this._wait_left !== undefined && this._wait_left === this._wait_mark() && !this._irq_waits(); }
+  _irq_waits() {
+    const intc = this.nk.intc;
+    if (intc === null) return false;
+    intc.sync();
+    return intc.level_mask() !== 0;
+  }
+  _wait_hold(on) { if (this.sim.m.machineTime) this.sim.m.timeHold(on); }
+  _wait_end() {
+    if (!this.sim.m.machineTime) return;
+    this.sim.m.timeHold(false);
+    this._wait_left = this._wait_mark();
+  }
+  // One wait of the lab task's: its call of twai_sem, whose return the idle point's signal makes. While CPU 0 sleeps
+  // (parked) the call is one already made: CPU 0 goes on where it stood, and the wait ends when that call returns or
+  // CPU 0 is back in its sleep with nothing to do before target
+  _wait_run(limit, target) {
+    const p = this.parked ?? null, hle = this.hle;
+    this.wait_target = target;
+    try {
+      if (p === null) return this.nk.svc('twai_sem', { d0: this.settle_sem, d1: 0xFFFFFFFF }, null, limit)[0];
+      this.parked = hle.asleep = null;
+      this.sim.set_registers(p.regs);
+      return s32(hle.call_on(limit).d0);
+    } catch (e) {
+      if (!(e instanceof Parked)) throw e;
+      this.parked = hle.asleep = e;
+      return E_OK;
+    } finally { this.wait_target = null; }
   }
   make_settle_sem() {
     const pk = new Uint8Array(12), dv = new DataView(pk.buffer);
@@ -316,12 +421,15 @@ export class LabTask {
     if (this.settle_sem === null) this.make_settle_sem();
     const log = [];
     const onIdle = (lt) => {
+      this._wait_hold(false);
       if (pending()) { in_interrupt(lt, deliver); log.push('irq'); return true; }
+      if (this.idle_time?.()) { log.push('vsync'); return 'again'; }           // K-DISPVSYNC: the DISPLAY task waits for a frame
       const timed = this.nk.timed_waiters().filter((t) => t !== this.tid);
       if (timed.length && this.time_mode) log.push(`timed ${show(timed)}`);
       else if (timed.length) {
         throw new FirmwareError(`settle: task(s) ${show(timed)} in a timed wait (${show(timed.map((t) => hex(this.nk.entry(t))))}): time model needed`);
       }
+      this._wait_hold(true);                     // H-LABWAIT: the signal and the lab task's return
       const rc = in_interrupt(lt, () => isr_call(lt, SVC.isig_sem, { d0: this.settle_sem }));
       if (rc === E_QOVR) throw new FirmwareError('settle: isig_sem E_QOVR: the lab task is blocked elsewhere');
       if (rc !== E_OK) throw new FirmwareError(`settle: isig_sem = ${rc}`);
@@ -333,9 +441,11 @@ export class LabTask {
     this._settle_current = log;
     if (this.nk.intc !== null) this._accepted_seen = this.nk.intc.u32(IRQ.D_ACCEPTED_TOTAL);
     let rc;
-    try { [rc] = this.nk.svc('twai_sem', { d0: this.settle_sem, d1: 0xFFFFFFFF }, null, limit); }
-    finally { this.on_idle = previous; this.settling = false; this._settle_current = null; }
+    this._wait_hold(!this.parked && this._wait_untouched());
+    try { rc = this._wait_run(limit, null); }
+    finally { this.on_idle = previous; this.settling = false; this._settle_current = null; this._wait_end(); }
     if (rc !== E_OK) throw new FirmwareError(`settle: twai_sem = ${rc}`);
+    this.wait_ended?.();
     this.settle_log.push(log);
     return log;
   }
@@ -343,9 +453,11 @@ export class LabTask {
     if (this.settle_sem === null) this.make_settle_sem();
     const log = [];
     const onIdle = (lt) => {
+      this._wait_hold(false);
       const t = now();
       if (t < target) { runToEvent(target); log.push('time'); return 'again'; }
       if (t !== target) log.push(`past ${t - target}`);
+      this._wait_hold(true);                     // H-LABWAIT: the signal and the lab task's return
       const rc = in_interrupt(lt, () => isr_call(lt, SVC.isig_sem, { d0: this.settle_sem }));
       if (rc !== E_OK) throw new FirmwareError(`elapse: isig_sem = ${rc}`);
       log.push('signal');
@@ -356,9 +468,11 @@ export class LabTask {
     this._settle_current = log;
     if (this.nk.intc !== null) this._accepted_seen = this.nk.intc.u32(IRQ.D_ACCEPTED_TOTAL);
     let rc;
-    try { [rc] = this.nk.svc('twai_sem', { d0: this.settle_sem, d1: 0xFFFFFFFF }, null, limit); }
-    finally { this.on_idle = previous; this.settling = false; this._settle_current = null; }
+    this._wait_hold(!this.parked && this._wait_untouched());
+    try { rc = this._wait_run(limit, target); }
+    finally { this.on_idle = previous; this.settling = false; this._settle_current = null; this._wait_end(); }
     if (rc !== E_OK) throw new FirmwareError(`elapse: twai_sem = ${rc}`);
+    this.wait_ended?.();
     this.elapse_log.push([target, log]);
     return log;
   }
@@ -366,18 +480,18 @@ export class LabTask {
 
 // The firmware's sns_ctx (SVC.sns_ctx) read in place: true while the running CPU is outside a task's context (the
 // nesting byte its KCB +28 points to, which in_interrupt raises, is not 0)
-export function non_task_context(lab) { return lab.sim.read(lab.nk.kcb(28), 1)[0] !== 0; }
+export function non_task_context(lab) { return lab.sim.u8(lab.nk.kcb(28)) !== 0; }
 export function in_interrupt(lab, body) {
   const sim = lab.sim, nk = lab.nk;
   const nest = nk.kcb(28), flags = nk.kcb(16);
-  const n = sim.read(nest, 1)[0], f = sim.read(flags, 1)[0];
+  const n = sim.u8(nest), f = sim.u8(flags);
   if (n + 1 > 255) throw new ValueError('bytes must be in range(0, 256)');
   sim.write(nest, bytes(n + 1));
   sim.write(flags, bytes(f | 1));
   try { return body(); }
   finally {
     sim.write(nest, bytes(n));
-    sim.write(flags, bytes(sim.read(flags, 1)[0] & ~1 & 0xFF));
+    if (n === 0) sim.write(flags, bytes(sim.u8(flags) & ~1 & 0xFF));
   }
 }
 export function isr_call(lab, fn, regs = null) {
@@ -388,7 +502,8 @@ export function isr_call(lab, fn, regs = null) {
   const r = hle._loop(ISR_CALLER + 7, ISR_SP, 5000);
   return s32(r.d0);
 }
-export const ISIG_TIM = A(0x50011043), TICK = A(0x500156C5);
+const ISIG_TIM = A(0x50011043);
+export const TICK = A(0x500156C5);
 export function tick(lab, count = 1) {
   const sim = lab.sim, nk = lab.nk, hle = lab.hle;
   const body = () => {
